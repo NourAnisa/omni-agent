@@ -804,3 +804,9 @@ input[type="text"], input[type="number"], textarea, select {
   border: 1px solid var(--border);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.3);
 }
+
+/* v1.4.0 polish: ensure role-select text never clips */
+.role-select {
+  min-width: 118px;
+  padding-right: 26px !important;
+}

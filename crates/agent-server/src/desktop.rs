@@ -32,7 +32,7 @@ struct Args {
 }
 
 #[cfg(target_os = "windows")]
-const LOGO_PNG: &[u8] = include_bytes!("../../../assets/logo.png");
+const LOGO_PNG: &[u8] = include_bytes!("../../../assets/icon_64.png");
 
 #[cfg(target_os = "windows")]
 fn load_native_window_icon() -> Option<tao::window::Icon> {
@@ -130,11 +130,15 @@ fn run_native_window(url: String) -> Result<()> {
         .with_inner_size(LogicalSize::new(1320.0, 840.0))
         .with_min_inner_size(LogicalSize::new(760.0, 520.0));
 
-    if let Some(icon) = load_native_window_icon() {
+    let native_icon = load_native_window_icon();
+    if let Some(icon) = native_icon.clone() {
         builder = builder.with_window_icon(Some(icon));
     }
 
     let window = builder.build(&event_loop)?;
+    if let Some(icon) = native_icon {
+        window.set_window_icon(Some(icon));
+    }
     let _webview = WebViewBuilder::new().with_url(&url).build(&window)?;
 
     event_loop.run(move |event, _, control_flow| {
