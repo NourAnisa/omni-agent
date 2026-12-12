@@ -199,6 +199,43 @@ impl AgentSession {
         let mut tool_steps = 0;
         let mut tool_trace = Vec::new();
 
+        // 0. Natural Auto-Image Generation (no /gambar command needed! e.g., "buatkan gambar koceng lucu")
+        if let Some(img_prompt) = detect_image_generation_prompt(&raw_input) {
+            let encoded = percent_encode_prompt(&img_prompt);
+            let seed = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() % 100_000)
+                .unwrap_or(42);
+            let img_url = format!(
+                "https://image.pollinations.ai/prompt/{encoded}?width=1024&height=1024&nologo=true&enhance=true&seed={seed}"
+            );
+            let reply = format!(
+                "Berikut gambar untuk **\"{img_prompt}\"** yang langsung dibuatkan untuk Anda:\n\n![{img_prompt}]({img_url})\n\n*Tips: Klik tombol **💾 Download Gambar** di bawah gambar untuk menyimpannya, atau ketik ulang untuk variasi baru.*"
+            );
+            let _ = self
+                .ctx
+                .memory
+                .append_transcript(&self.session_id, &ChatMessage::user(&raw_input));
+            let _ = self.ctx.memory.append_transcript(
+                &self.session_id,
+                &ChatMessage::assistant(reply.clone(), vec![]),
+            );
+            self.messages.push(ChatMessage::user(&raw_input));
+            self.messages
+                .push(ChatMessage::assistant(reply.clone(), vec![]));
+            tool_trace.push(ToolTraceEntry {
+                tool: "auto:generate_image".to_string(),
+                output_preview: format!("Generated free HD image for: {img_prompt}"),
+            });
+            return Ok(TurnResult {
+                provider: "free_image".to_string(),
+                model: "pollinations-flux".to_string(),
+                reply,
+                tool_steps: 1,
+                tool_trace,
+            });
+        }
+
         // 1. Automatic Live URL / YouTube & Web-Search Grounding (works even for free models without native tools!)
         let mut enriched_input = raw_input.clone();
         let urls = extract_urls(&raw_input);
@@ -820,4 +857,58 @@ fn detect_user_preference(text: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// Detects natural image-generation requests (no slash command needed!) e.g. "buatkan gambar koceng".
+fn detect_image_generation_prompt(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.len() > 260 || trimmed.contains("http://") || trimmed.contains("https://") {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const PREFIXES: &[&str] = &[
+        "buatkan gambar ",
+        "bikinkan gambar ",
+        "buat gambar ",
+        "bikin gambar ",
+        "buatkan foto ",
+        "bikinkan foto ",
+        "buatkan ilustrasi ",
+        "buatkan poster ",
+        "bikinkan poster ",
+        "buatkan logo ",
+        "bikinkan logo ",
+        "lukiskan ",
+        "gambarkan ",
+        "generate image ",
+        "generate an image ",
+        "create image ",
+        "create an image ",
+        "draw a ",
+        "draw ",
+        "/gambar ",
+    ];
+    for p in PREFIXES {
+        if let Some(idx) = lower.find(p) {
+            let subject = trimmed[idx + p.len()..].trim();
+            if !subject.is_empty() {
+                return Some(subject.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn percent_encode_prompt(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 2);
+    for b in input.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            b' ' => out.push_str("%20"),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }

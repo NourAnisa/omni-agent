@@ -8,6 +8,9 @@ let currentLang = localStorage.getItem("omniLang") || "id";
 let safeMode = localStorage.getItem("omniSafeMode") === "true";
 // Intelligence mode: "normal" | "deep" (Pintar+ 2-pass) | "council" (Dewan 3 AI)
 let smartMode = localStorage.getItem("omniSmartMode") || "normal";
+let lastUserPrompt = "";
+let lastPreviewHtml = "";
+let handsFreeVoice = false;
 let cachedSessions = [];
 let activeSessionIdCache = "";
 
@@ -63,6 +66,8 @@ async function init() {
   setTimeout(() => { loadModels().catch(() => {}); }, 3500);
   // Check GitHub Releases for 1-click Auto-Update in background
   setTimeout(() => { checkAppUpdate().catch(() => {}); }, 2500);
+  // Load LAN QR Code for Mobile Pairing
+  loadLanQr().catch(() => {});
 }
 
 function connectWebSocket() {
@@ -254,6 +259,24 @@ function bindActions() {
   $("btn-attach").addEventListener("click", () => $("file-attach-input").click());
   $("file-attach-input").addEventListener("change", (e) => handleFilesAdded(e.target.files));
   $("btn-screenshot")?.addEventListener("click", captureScreenAttachment);
+  $("btn-clipboard")?.addEventListener("click", openClipboardAssistant);
+  $("btn-handsfree")?.addEventListener("click", () => {
+    handsFreeVoice = !handsFreeVoice;
+    const b = $("btn-handsfree");
+    if (b) {
+      b.textContent = handsFreeVoice ? "🎙️ Auto ON" : "🎙️ Auto";
+      b.classList.toggle("safe", handsFreeVoice);
+    }
+    if (handsFreeVoice) toggleVoiceInput();
+  });
+  $("btn-backup-export")?.addEventListener("click", exportBrainBackup);
+  $("btn-backup-restore")?.addEventListener("click", () => $("backup-restore-input")?.click());
+  $("backup-restore-input")?.addEventListener("change", restoreBrainBackup);
+  $("btn-preview-close")?.addEventListener("click", () => $("preview-modal")?.classList.add("hidden"));
+  $("btn-preview-download")?.addEventListener("click", () => {
+    if (!lastPreviewHtml) return;
+    downloadBlob(lastPreviewHtml, "omni-agent-preview.html", "text/html;charset=utf-8");
+  });
   const cbox = $("chat-form");
   cbox.addEventListener("dragover", (e) => {
     e.preventDefault();
@@ -644,6 +667,11 @@ function renderMarkdown(rawText) {
     const prose = parts[i] || "";
     if (prose) {
       let safe = escapeHtml(prose);
+      // Render Markdown images ![alt](https://...) with 1-click Download button
+      safe = safe.replace(
+        /!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g,
+        '<div class="gen-img-wrap"><img src="$2" alt="$1" class="gen-img" loading="lazy" /><a href="$2" target="_blank" download="omni-gambar.png" class="copy-btn">💾 Download Gambar</a></div>'
+      );
       safe = safe.replace(/^### (.+)$/gm, "<h3>$1</h3>");
       safe = safe.replace(/^## (.+)$/gm, "<h2>$1</h2>");
       safe = safe.replace(/^# (.+)$/gm, "<h1>$1</h1>");
@@ -687,18 +715,7 @@ function appendChat(role, text, meta = "", animate = false) {
         });
       });
       if (!el.querySelector(".msg-actions")) {
-        const actions = document.createElement("div");
-        actions.className = "msg-actions";
-        actions.innerHTML = `<button type="button" class="msg-act-btn act-tts">🔊 Bacakan</button><button type="button" class="msg-act-btn act-copy-all">📋 Salin</button>`;
-        const ttsBtn = actions.querySelector(".act-tts");
-        ttsBtn.addEventListener("click", () => speakText(text, ttsBtn));
-        const copyBtn = actions.querySelector(".act-copy-all");
-        copyBtn.addEventListener("click", () => {
-          navigator.clipboard?.writeText(text);
-          copyBtn.textContent = "✓ Tersalin";
-          setTimeout(() => (copyBtn.textContent = "📋 Salin"), 1500);
-        });
-        el.appendChild(actions);
+        attachAssistantActions(el, text);
       }
       $("chat-messages").scrollTop = $("chat-messages").scrollHeight;
     };
@@ -723,6 +740,20 @@ function appendChat(role, text, meta = "", animate = false) {
     body.textContent = text;
   }
   el.appendChild(body);
+  if (role === "user") {
+    const actions = document.createElement("div");
+    actions.className = "msg-actions";
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "msg-act-btn";
+    editBtn.textContent = "✏️ Edit";
+    editBtn.onclick = () => {
+      $("chat-input").value = text;
+      $("chat-input").focus();
+    };
+    actions.appendChild(editBtn);
+    el.appendChild(actions);
+  }
   $("chat-messages").appendChild(el);
   $("chat-messages").scrollTop = $("chat-messages").scrollHeight;
 }
@@ -775,7 +806,9 @@ async function loadModels() {
       for (const m of models) {
         const opt = document.createElement("option");
         opt.value = m.spec;
-        opt.textContent = `● ${m.provider} / ${m.model}`;
+        opt.textContent = m.latency_ms != null
+          ? `● ${m.provider} / ${m.model} (${m.latency_ms}ms)`
+          : `● ${m.provider} / ${m.model}`;
         grpOnline.appendChild(opt);
       }
       picker.appendChild(grpOnline);
@@ -1182,6 +1215,7 @@ function bindForms() {
     e.preventDefault();
     const prompt = $("chat-input").value.trim();
     if (!prompt) return;
+    lastUserPrompt = prompt;
     $("chat-input").value = "";
     appendChat("user", prompt);
     $("btn-send").disabled = true;
@@ -1289,15 +1323,7 @@ function bindForms() {
               if (streamBubble) {
                 streamMetaEl.textContent = `${ev.provider}/${ev.model}${ev.tool_steps ? ` • ${ev.tool_steps} tool step(s)` : ""}`;
                 streamBodyEl.innerHTML = renderMarkdown(ev.reply || accumulated);
-                const actions = document.createElement("div");
-                actions.className = "msg-actions";
-                const ttsBtn = document.createElement("button");
-                ttsBtn.type = "button";
-                ttsBtn.className = "copy-btn";
-                ttsBtn.textContent = "🔊 Bacakan";
-                ttsBtn.onclick = () => speakText(ev.reply || accumulated, ttsBtn);
-                actions.appendChild(ttsBtn);
-                streamBubble.appendChild(actions);
+                attachAssistantActions(streamBubble, ev.reply || accumulated);
               } else {
                 appendChat(
                   "assistant",
@@ -1305,6 +1331,9 @@ function bindForms() {
                   `${ev.provider}/${ev.model}${ev.tool_steps ? ` • ${ev.tool_steps} tool step(s)` : ""}`,
                   true
                 );
+              }
+              if (handsFreeVoice && (ev.reply || accumulated)) {
+                speakHandsFree(ev.reply || accumulated);
               }
               loadSessions();
               loadArtifacts();
@@ -1516,3 +1545,253 @@ function bindForms() {
 }
 
 init();
+
+// ===== v1.3.0 Everyday Power Features (Export Word/PDF/CSV, Live HTML Preview, Clipboard, Retry, QR) =====
+
+function downloadBlob(content, filename, mime) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function exportWordDoc(markdownText) {
+  const htmlBody = renderMarkdown(markdownText);
+  const doc = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Omni Agent Document</title>
+  <style>body{font-family:Calibri,Arial,sans-serif;line-height:1.6;color:#111;max-width:780px;margin:24px auto;}
+  pre{background:#f4f4f6;padding:10px;border-radius:6px;font-family:Consolas,monospace;}
+  table{border-collapse:collapse;width:100%;}th,td{border:1px solid #ccc;padding:6px 8px;text-align:left;}</style>
+  </head><body>${htmlBody}</body></html>`;
+  downloadBlob("\ufeff" + doc, "omni-agent-dokumen.doc", "application/msword;charset=utf-8");
+}
+
+function exportPrintPdf(markdownText) {
+  const htmlBody = renderMarkdown(markdownText);
+  const w = window.open("", "_blank", "width=860,height=700");
+  if (!w) {
+    exportWordDoc(markdownText);
+    return;
+  }
+  w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Omni Agent — PDF</title>
+  <style>body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;line-height:1.65;color:#111;max-width:760px;margin:32px auto;padding:0 16px;}
+  pre{background:#f5f5f7;padding:12px;border-radius:8px;overflow:auto;}code{font-family:Consolas,monospace;font-size:13px;}
+  @media print{button{display:none;}}</style></head>
+  <body>${htmlBody}<script>setTimeout(()=>window.print(),250);</script></body></html>`);
+  w.document.close();
+}
+
+function extractMarkdownTableCsv(text) {
+  const lines = text.split("\n").map((l) => l.trim());
+  const rows = [];
+  for (const l of lines) {
+    if (l.startsWith("|") && l.endsWith("|")) {
+      const cells = l.slice(1, -1).split("|").map((c) => c.trim());
+      if (cells.every((c) => /^:?-{2,}:?$/.test(c))) continue;
+      rows.push(cells.map((c) => `"${c.replace(/"/g, '""')}"`).join(","));
+    }
+  }
+  return rows.length >= 2 ? rows.join("\n") : null;
+}
+
+function extractPreviewHtml(text) {
+  const htmlMatch = text.match(/```(?:html|htm|svg)\s*\n([\s\S]*?)```/i);
+  if (htmlMatch && htmlMatch[1].trim().length > 20) return htmlMatch[1].trim();
+  if (text.includes("<!DOCTYPE html>") || text.includes("<html")) {
+    const start = text.indexOf("<!DOCTYPE html>") >= 0 ? text.indexOf("<!DOCTYPE html>") : text.indexOf("<html");
+    const end = text.lastIndexOf("</html>");
+    if (end > start) return text.slice(start, end + 7);
+  }
+  return null;
+}
+
+function openLivePreview(htmlCode) {
+  lastPreviewHtml = htmlCode;
+  const modal = $("preview-modal");
+  const frame = $("preview-iframe");
+  if (!modal || !frame) return;
+  frame.srcdoc = htmlCode;
+  modal.classList.remove("hidden");
+}
+
+function retryWithAnotherModel() {
+  if (!lastUserPrompt) return;
+  const picker = $("model-picker");
+  if (picker && picker.options.length > 2) {
+    const curIdx = picker.selectedIndex;
+    let nextIdx = curIdx + 1;
+    if (nextIdx >= picker.options.length) nextIdx = 1;
+    picker.selectedIndex = nextIdx;
+  }
+  $("chat-input").value = lastUserPrompt;
+  $("chat-form").requestSubmit();
+}
+
+function attachAssistantActions(el, text) {
+  if (el.querySelector(".msg-actions")) return;
+  const actions = document.createElement("div");
+  actions.className = "msg-actions";
+
+  const addBtn = (label, onClick) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "msg-act-btn";
+    b.textContent = label;
+    b.addEventListener("click", () => onClick(b));
+    actions.appendChild(b);
+  };
+
+  addBtn("🔊 Bacakan", (b) => speakText(text, b));
+  addBtn("📋 Salin", (b) => {
+    navigator.clipboard?.writeText(text);
+    b.textContent = "✓ Tersalin";
+    setTimeout(() => (b.textContent = "📋 Salin"), 1500);
+  });
+  addBtn("📄 Word", () => exportWordDoc(text));
+  addBtn("🖨️ PDF", () => exportPrintPdf(text));
+
+  const csvData = extractMarkdownTableCsv(text);
+  if (csvData) {
+    addBtn("📊 CSV", () => downloadBlob("\ufeff" + csvData, "omni-agent-tabel.csv", "text/csv;charset=utf-8"));
+  }
+
+  const previewHtml = extractPreviewHtml(text);
+  if (previewHtml) {
+    addBtn("▶ Preview Langsung", () => openLivePreview(previewHtml));
+  }
+
+  if (lastUserPrompt) {
+    addBtn("↻ Coba Model Lain", retryWithAnotherModel);
+  }
+
+  el.appendChild(actions);
+}
+
+async function openClipboardAssistant() {
+  const menu = $("clip-menu");
+  if (!menu) return;
+  if (!menu.classList.contains("hidden")) {
+    menu.classList.add("hidden");
+    return;
+  }
+  let clipText = "";
+  try {
+    clipText = (await navigator.clipboard.readText()) || "";
+  } catch (_) {}
+  if (!clipText.trim()) {
+    clipText = prompt("Tempel teks yang ingin dibantu AI:") || "";
+  }
+  if (!clipText.trim()) return;
+
+  const preview = clipText.trim().slice(0, 70).replace(/\s+/g, " ");
+  const items = [
+    { label: "🌐 Terjemahkan (ID ↔ EN)", prefix: "Terjemahkan teks berikut secara natural (jika Inggris ke Indonesia, jika Indonesia ke Inggris):\n\n" },
+    { label: "📝 Ringkas Poin Penting", prefix: "Ringkas teks berikut menjadi poin-poin penting yang jelas dan singkat:\n\n" },
+    { label: "✨ Perbaiki Bahasa & Ejaan", prefix: "Perbaiki tata bahasa, ejaan, dan alur kalimat berikut agar lebih rapi dan profesional:\n\n" },
+    { label: "💬 Buat Balasan Sopan", prefix: "Buatkan balasan yang sopan, hangat, dan profesional untuk pesan berikut:\n\n" }
+  ];
+
+  menu.innerHTML = `<div class="prompt-head"><span>📋 Clipboard: "${escapeHtml(preview)}..."</span></div>`;
+  for (const it of items) {
+    const row = document.createElement("div");
+    row.className = "slash-item";
+    row.innerHTML = `<strong>${it.label}</strong>`;
+    row.addEventListener("click", () => {
+      menu.classList.add("hidden");
+      $("chat-input").value = it.prefix + clipText;
+      $("chat-form").requestSubmit();
+    });
+    menu.appendChild(row);
+  }
+  menu.classList.remove("hidden");
+}
+
+async function loadLanQr() {
+  const box = $("qr-pairing-box");
+  if (!box) return;
+  try {
+    const res = await fetch("/api/lan-info");
+    if (!res.ok) return;
+    const info = await res.json();
+    const url = info.lan_url || `http://${info.ip}:${info.port}/`;
+    const qrSrc = `https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(url)}`;
+    box.innerHTML = `
+      <img src="${qrSrc}" alt="QR Code Wi-Fi Lokal" />
+      <div>
+        <div><strong>Scan pakai kamera HP Android / iPhone</strong></div>
+        <div class="muted" style="margin:4px 0;">Pastikan HP & laptop di Wi-Fi yang sama:</div>
+        <code>${escapeHtml(url)}</code>
+        <div style="margin-top:6px;"><button type="button" id="btn-copy-lan" class="copy-btn">📋 Salin Link</button></div>
+      </div>`;
+    $("btn-copy-lan")?.addEventListener("click", () => {
+      navigator.clipboard?.writeText(url);
+      $("btn-copy-lan").textContent = "✓ Tersalin";
+      setTimeout(() => ($("btn-copy-lan").textContent = "📋 Salin Link"), 1500);
+    });
+  } catch (_) {
+    box.textContent = "Jalankan dengan mode LAN (--lan) untuk akses dari HP.";
+  }
+}
+
+// ===== v1.4.0 Hands-Free Voice & 1-Click Brain Backup/Restore =====
+
+function speakHandsFree(text) {
+  if (!("speechSynthesis" in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+    const clean = String(text || "")
+      .replace(/```[\s\S]*?```/g, " ")
+      .replace(/!\[[^\]]*\]\([^)]+\)/g, " ")
+      .replace(/[#*_`>]/g, " ")
+      .slice(0, 700);
+    const u = new SpeechSynthesisUtterance(clean);
+    u.lang = currentLang === "en" ? "en-US" : "id-ID";
+    u.onend = () => {
+      if (handsFreeVoice) {
+        setTimeout(() => {
+          try { toggleVoiceInput(); } catch (_) {}
+        }, 450);
+      }
+    };
+    window.speechSynthesis.speak(u);
+  } catch (_) {}
+}
+
+async function exportBrainBackup() {
+  try {
+    const res = await fetch("/api/backup");
+    if (!res.ok) throw new Error(await res.text());
+    const data = await res.json();
+    const fname = `omni-agent-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    downloadBlob(JSON.stringify(data, null, 2), fname, "application/json;charset=utf-8");
+  } catch (err) {
+    alert(`Gagal export backup: ${err.message}`);
+  }
+}
+
+async function restoreBrainBackup(e) {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  try {
+    const raw = await file.text();
+    const parsed = JSON.parse(raw);
+    const res = await fetch("/api/restore", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(parsed)
+    });
+    if (!res.ok) throw new Error(await res.text());
+    const d = await res.json();
+    alert(`Restore berhasil! ${d.files_count} file memori & skill dipulihkan.`);
+    loadMemory();
+    loadSkills();
+  } catch (err) {
+    alert(`Gagal restore backup: ${err.message}`);
+  } finally {
+    e.target.value = "";
+  }
+}

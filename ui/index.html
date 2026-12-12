@@ -118,6 +118,7 @@
               <form id="chat-form" class="composer-box">
                 <div id="slash-menu" class="slash-menu hidden"></div>
                 <div id="prompts-menu" class="slash-menu hidden"></div>
+                <div id="clip-menu" class="slash-menu hidden"></div>
                 <div id="attachment-bar" class="attachment-bar"></div>
                 <input type="file" id="file-attach-input" multiple hidden />
                 <textarea id="chat-input" rows="2" placeholder="Ask anything... (Enter untuk kirim, seret file/gambar ke sini)"></textarea>
@@ -125,6 +126,7 @@
                   <div class="composer-left">
                     <button type="button" id="btn-attach" class="attach-btn" title="Lampirkan file, PDF, Word, Excel, atau gambar (+)">+</button>
                     <button type="button" id="btn-screenshot" class="attach-btn" title="1-Klik Lihat Layar Saya (Screenshot Vision)">📷</button>
+                    <button type="button" id="btn-clipboard" class="attach-btn" title="Asisten Cepat Clipboard (Terjemahkan, Ringkas, Perbaiki Bahasa, Balas Sopan)">📋</button>
                     <button type="button" id="btn-prompts" class="attach-btn" title="Prompt Favorit (⭐)">⭐</button>
                     <select id="model-picker" class="model-picker" title="Pilih Endpoint & Model AI secara langsung">
                       <option value="">✦ Auto (Sesuai Role)</option>
@@ -141,6 +143,7 @@
                     <button type="button" id="btn-deep-toggle" class="safe-pill" title="Mode Pintar+: AI berpikir 2 tahap (Draft → Verifikasi & Sempurnakan) untuk jawaban jauh lebih tajam & akurat">🧠 Pintar+</button>
                     <button type="button" id="btn-safe-toggle" class="safe-pill turbo" title="Klik untuk ganti antara Mode Turbo (otomatis) & Mode Aman (blokir perubahan file/shell)">⚡ Turbo</button>
                     <button type="button" id="btn-voice" class="voice-btn" title="Bicara dengan Mikrofon (Bahasa Indonesia)">🎤</button>
+                    <button type="button" id="btn-handsfree" class="safe-pill" title="Mode Suara Hands-Free: AI otomatis membacakan jawaban & mendengarkan lagi">🎙️ Auto</button>
                     <button type="button" id="btn-stop" class="stop-btn hidden" title="Hentikan jawaban AI">■</button>
                     <button type="submit" id="btn-send" class="send-btn" title="Kirim pesan">↑</button>
                   </div>
@@ -307,7 +310,12 @@
               <h2>Memory & Profile</h2>
               <p class="muted">Atur kepribadian AI (<code>SOUL.md</code>), profil kamu (<code>USER.md</code>), dan catatan jangka panjang (<code>MEMORY.md</code>).</p>
             </div>
-            <button id="btn-dream" class="btn-secondary">✨ Rangkum Ingatan (Dream)</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button id="btn-backup-export" class="btn-secondary">💾 Export Backup</button>
+              <button id="btn-backup-restore" class="btn-secondary">📂 Restore Backup</button>
+              <input type="file" id="backup-restore-input" accept=".json" hidden />
+              <button id="btn-dream" class="btn-secondary">✨ Rangkum Ingatan (Dream)</button>
+            </div>
           </div>
           <div id="memory-grid" class="memory-grid">Memuat...</div>
         </div>
@@ -329,7 +337,8 @@
             </form>
 
             <form id="node-form" class="card stack">
-              <h3>Hubungkan HP (Companion Node)</h3>
+              <h3>📱 Hubungkan HP (QR Code & Companion)</h3>
+              <div id="qr-pairing-box" class="qr-box">Memuat QR Code Wi-Fi lokal...</div>
               <input id="node-name" type="text" placeholder="Nama Perangkat (misal: HP Android)" required />
               <button type="submit" class="btn-primary">Buat Kode Pairing</button>
               <div id="node-feedback" class="feedback"></div>
@@ -399,6 +408,20 @@
           </div>
         </div>
       </section>
+    </div>
+  </div>
+
+  <!-- Live HTML / Web Artifact Preview Modal -->
+  <div id="preview-modal" class="preview-modal hidden">
+    <div class="preview-modal-card">
+      <div class="preview-modal-head">
+        <strong>▶ Live Preview — Omni Agent Artifact</strong>
+        <div class="preview-modal-actions">
+          <button type="button" id="btn-preview-download" class="copy-btn">💾 Simpan HTML</button>
+          <button type="button" id="btn-preview-close" class="icon-btn" title="Tutup Preview">✕</button>
+        </div>
+      </div>
+      <iframe id="preview-iframe" class="preview-iframe" sandbox="allow-scripts allow-forms"></iframe>
     </div>
   </div>
 

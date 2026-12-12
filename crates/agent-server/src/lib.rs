@@ -321,7 +321,9 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
                 key_lower.as_str(),
                 "unused" | "free" | "local" | "bansos" | "none" | "dummy"
             );
+        let t0 = std::time::Instant::now();
         if let Ok(resp) = client.get(&url).bearer_auth(&p.api_key).send().await {
+            let latency_ms = t0.elapsed().as_millis() as u64;
             if resp.status().is_success() {
                 if let Ok(val) = resp.json::<serde_json::Value>().await {
                     if let Some(arr) = val.get("data").and_then(|d| d.as_array()) {
@@ -387,6 +389,7 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
                                         "spec": spec,
                                         "provider": name,
                                         "model": id,
+                                        "latency_ms": latency_ms,
                                         "online": true
                                     }));
                                 }
@@ -1324,10 +1327,103 @@ async fn screenshot_handler() -> Result<Json<serde_json::Value>, (StatusCode, St
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(serde_json::json!({
-        "name": "screenshot_desktop.jpg",
-        "kind": "image/jpeg",
+        "name": "screenshot_desktop.png",
+        "kind": "image/png",
         "data_url": data_url
     })))
+}
+
+async fn backup_export_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let root = state.memory_root.clone().unwrap_or_else(|| {
+        dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".omni-agent")
+    });
+    let read_opt = |p: PathBuf| fs::read_to_string(p).unwrap_or_default();
+    let mut skills = serde_json::Map::new();
+    let learned = root.join("skills").join("learned");
+    if let Ok(entries) = fs::read_dir(&learned) {
+        for e in entries.flatten() {
+            if e.path().extension().and_then(|s| s.to_str()) == Some("md") {
+                if let Ok(txt) = fs::read_to_string(e.path()) {
+                    skills.insert(
+                        e.file_name().to_string_lossy().to_string(),
+                        serde_json::Value::String(txt),
+                    );
+                }
+            }
+        }
+    }
+    Json(serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "soul_md": read_opt(root.join("SOUL.md")),
+        "user_md": read_opt(root.join("USER.md")),
+        "memory_md": read_opt(root.join("MEMORY.md")),
+        "config_toml": read_opt(state.config_path.clone()),
+        "skills": skills
+    }))
+}
+
+async fn backup_restore_handler(
+    State(state): State<Arc<AppState>>,
+    Json(data): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let root = state.memory_root.clone().unwrap_or_else(|| {
+        dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".omni-agent")
+    });
+    fs::create_dir_all(root.join("skills").join("learned"))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let mut restored = 0usize;
+    for (key, fname) in [
+        ("soul_md", "SOUL.md"),
+        ("user_md", "USER.md"),
+        ("memory_md", "MEMORY.md"),
+    ] {
+        if let Some(txt) = data.get(key).and_then(|v| v.as_str()) {
+            if !txt.is_empty() {
+                fs::write(root.join(fname), txt)
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                restored += 1;
+            }
+        }
+    }
+    if let Some(skills) = data.get("skills").and_then(|v| v.as_object()) {
+        for (fname, val) in skills {
+            if let Some(txt) = val.as_str() {
+                let safe_name = Path::new(fname)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("restored.md");
+                fs::write(root.join("skills").join("learned").join(safe_name), txt)
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                restored += 1;
+            }
+        }
+    }
+    Ok(Json(serde_json::json!({
+        "restored": true,
+        "files_count": restored
+    })))
+}
+
+async fn lan_info_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let port = state.config.lock().await.daemon.port;
+    let ip = std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|s| {
+            s.connect("8.8.8.8:80")?;
+            s.local_addr()
+        })
+        .map(|a| a.ip().to_string())
+        .unwrap_or_else(|_| "127.0.0.1".to_string());
+    let lan_url = format!("http://{ip}:{port}/");
+    Json(serde_json::json!({
+        "ip": ip,
+        "port": port,
+        "lan_url": lan_url
+    }))
 }
 
 async fn update_check_handler() -> Result<Json<extras::UpdateCheckInfo>, (StatusCode, String)> {
@@ -1578,6 +1674,9 @@ pub async fn build_router(
         .route("/api/chat/stream", post(chat_stream_handler))
         .route("/api/extract-doc", post(extract_doc_handler))
         .route("/api/screenshot", post(screenshot_handler))
+        .route("/api/backup", get(backup_export_handler))
+        .route("/api/restore", post(backup_restore_handler))
+        .route("/api/lan-info", get(lan_info_handler))
         .route("/api/update-check", get(update_check_handler))
         .route("/api/update-install", post(update_install_handler))
         .route("/api/webhook/:channel", post(webhook_handler))
