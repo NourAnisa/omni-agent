@@ -1,9 +1,7 @@
 name: Release (Windows, Linux, macOS)
 
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
