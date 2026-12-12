@@ -65,6 +65,8 @@ impl ToolRegistry {
         reg.register(Box::new(SaveMemoryTool));
         reg.register(Box::new(SaveSkillTool));
         reg.register(Box::new(WriteArtifactTool));
+        reg.register(Box::new(FetchUrlTool));
+        reg.register(Box::new(WebSearchTool));
         reg
     }
 
@@ -637,6 +639,157 @@ impl Tool for WriteArtifactTool {
         let path = ctx.memory.save_artifact(&ctx.session_id, &artifact)?;
         Ok(format!("Saved artifact to {}", path.display()))
     }
+}
+
+/// 10. Fetch a web page or YouTube video metadata/description cleanly.
+struct FetchUrlTool;
+
+#[async_trait]
+impl Tool for FetchUrlTool {
+    fn schema(&self) -> ToolSchema {
+        ToolSchema {
+            name: "fetch_url".into(),
+            description: "Fetch and read the text content of a web URL, article, API, or YouTube video link (title, channel, description).".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "Full http:// or https:// URL to fetch" }
+                },
+                "required": ["url"]
+            }),
+        }
+    }
+
+    async fn execute(&self, _ctx: &ToolContext, args: Value) -> Result<String> {
+        let url = args["url"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing 'url'"))?
+            .trim();
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            return Err(anyhow!("URL must start with http:// or https://"));
+        }
+
+        let client = reqwest::Client::builder()
+            .user_agent("Mozilla/5.0 (compatible; OmniAgent/1.0)")
+            .timeout(std::time::Duration::from_secs(15))
+            .build()?;
+
+        // Smart YouTube handling: fetch oEmbed + page meta description
+        if url.contains("youtube.com/watch") || url.contains("youtu.be/") {
+            let mut info = String::from("[YouTube Video Info]\n");
+            let oembed_url = format!(
+                "https://www.youtube.com/oembed?url={}&format=json",
+                url.replace('&', "%26")
+            );
+            if let Ok(resp) = client.get(&oembed_url).send().await {
+                if let Ok(val) = resp.json::<Value>().await {
+                    if let Some(t) = val["title"].as_str() {
+                        info.push_str(&format!("Title: {t}\n"));
+                    }
+                    if let Some(a) = val["author_name"].as_str() {
+                        info.push_str(&format!("Channel: {a}\n"));
+                    }
+                }
+            }
+            if let Ok(resp) = client.get(url).send().await {
+                if let Ok(html) = resp.text().await {
+                    if let Some(desc) = extract_meta_tag(&html, "description") {
+                        info.push_str(&format!("Description: {desc}\n"));
+                    }
+                    if let Some(kw) = extract_meta_tag(&html, "keywords") {
+                        info.push_str(&format!("Keywords: {kw}\n"));
+                    }
+                }
+            }
+            return Ok(info);
+        }
+
+        let resp = client.get(url).send().await?;
+        let status = resp.status();
+        let body = resp.text().await?;
+        let clean = strip_html_to_text(&body);
+        let clipped: String = clean.chars().take(8000).collect();
+        Ok(format!("URL: {url}\nHTTP: {status}\n\n{clipped}"))
+    }
+}
+
+/// 11. Keyless live web search via DuckDuckGo HTML endpoint.
+struct WebSearchTool;
+
+#[async_trait]
+impl Tool for WebSearchTool {
+    fn schema(&self) -> ToolSchema {
+        ToolSchema {
+            name: "web_search".into(),
+            description: "Search the live web for up-to-date information, news, or documentation (no API key required).".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Search query" }
+                },
+                "required": ["query"]
+            }),
+        }
+    }
+
+    async fn execute(&self, _ctx: &ToolContext, args: Value) -> Result<String> {
+        let query = args["query"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing 'query'"))?
+            .trim();
+        let encoded = query.replace(' ', "+");
+        let url = format!("https://html.duckduckgo.com/html/?q={encoded}");
+
+        let client = reqwest::Client::builder()
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) OmniAgent/1.0")
+            .timeout(std::time::Duration::from_secs(15))
+            .build()?;
+
+        let html = client.get(&url).send().await?.text().await?;
+        let clean = strip_html_to_text(&html);
+        let clipped: String = clean.chars().take(5000).collect();
+        Ok(format!("Search results for '{query}':\n\n{clipped}"))
+    }
+}
+
+fn extract_meta_tag(html: &str, name: &str) -> Option<String> {
+    let needle = format!("name=\"{name}\" content=\"");
+    let idx = html.find(&needle)?;
+    let rest = &html[idx + needle.len()..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+pub fn strip_html_to_text(html: &str) -> String {
+    let mut out = String::with_capacity(html.len().min(16384));
+    let mut in_tag = false;
+    let mut last_space = false;
+
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                if !last_space {
+                    out.push(' ');
+                    last_space = true;
+                }
+            }
+            _ if !in_tag => {
+                if ch.is_whitespace() {
+                    if !last_space {
+                        out.push(' ');
+                        last_space = true;
+                    }
+                } else {
+                    out.push(ch);
+                    last_space = false;
+                }
+            }
+            _ => {}
+        }
+    }
+    out.trim().to_string()
 }
 
 #[cfg(test)]

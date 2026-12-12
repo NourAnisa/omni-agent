@@ -27,14 +27,15 @@ A **local-first, modular Rust Autonomous AI Agent** combining the strongest arch
 
 ---
 
-## Features (Phase 1 MVP)
+## Features (`v1.0.0`)
 
-- **BYOM / Local-First Multi-Endpoint Router (`agent-llm`)**: Connects to any OpenAI-compatible endpoint — pre-configured for local **9Router** (`http://127.0.0.1:20128/v1`) and local **Bansos Router** (`http://127.0.0.1:3000/v1`), and easily extensible to **Ollama**, **LM Studio**, **OpenRouter**, or custom APIs.
-- **Model Roles + Automatic Failover**: Route `coding`, `reasoning`, `fast`, `vision`, and `long_ctx` tasks to different models with automatic fallback.
-- **Dual-Mode Tool Calling**: Supports both native OpenAI `tool_calls` and an XML `<tool_call>` fallback parser for models without native function-calling support.
-- **In-Process Context Compaction**: Compresses verbose tool outputs while preserving error lines, stack traces, and recent turns.
-- **Local-First Memory & Self-Improving Skills (`agent-memory`)**: Stores `SOUL.md`, `USER.md`, `MEMORY.md`, `skills/learned/*.md`, session `transcript.jsonl`, and `artifacts/` transparently under `~/.omni-agent/` with write-time prompt-injection guards.
-- **Built-in Engineering Tools (`agent-tools`)**: Hashline `read_file`, `write_file`, anchored `edit_file`, `list_dir`, guarded `run_shell`, `git_checkpoint`, `save_memory`, `save_skill`, and `write_artifact`.
+- **Lightweight Native Rust Desktop App (`omni-desktop`, ~5 MB)**: True native Windows WebView2 window (`tao` + `wry`) with dedicated taskbar logo — zero Edge/Chrome browser bloat!
+- **Smart Auto Combos & Live Failover (`agent-llm`)**: Automatically discovers live online models from local **Bansos Router** (`127.0.0.1:17070/v1`), **9Router** (`127.0.0.1:20128/v1`), **Ollama**, **LM Studio**, **OpenRouter**, **Groq**, **Gemini**, **OpenAI**, or **DeepSeek** and builds automatic failover combos (`Coding`, `Reasoning`, `Fast`, `Vision`).
+- **13 Built-In Autonomous Tools (`agent-tools`)**: Hashline `read_file`, `write_file`, anchored `edit_file`, `list_dir`, `repo_map`, `search_text`, guarded `run_shell`, `git_checkpoint`, `save_memory`, `save_skill`, `write_artifact`, **`fetch_url` (Web + YouTube reader)**, and keyless **`web_search`**.
+- **Antigravity-Style Clean Desktop & Mobile PWA UI**:
+  - Clean `PROJECTS` & `CONVERSATIONS` sidebar with **Search (`Ctrl+K`)**, **Pin (`📌`)**, **Rename**, **Export `.md`**, and **Delete**.
+  - **Markdown + Copy Code Blocks**, **Slash Commands Popup (`/`)**, **Collapsible Tool-Trace Cards**, **`+` File/Image Upload & Drag-and-Drop**, **Voice Input (`🎤`) + Text-to-Speech (`🔊`)**, **Favorite Prompts (`⭐`)**, **Safe (`🛡️`) / Turbo (`⚡`) Mode**, **Dark / Light Theme**, and **ID / EN Switcher**.
+- **Extensible & Omnichannel**: Dynamic **MCP stdio Plugins** (`agent-mcp`), **Parallel Swarm** with Git Worktrees (`agent-sandbox`), **Docker Sandbox**, **Chrome/Edge MV3 Browser Extension**, **Telegram & Webhook Gateway**, **Autonomous Scheduler + Background Dreaming**, and **Auto-Start on Boot**.
 
 ---
 
