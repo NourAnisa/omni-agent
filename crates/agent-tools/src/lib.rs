@@ -668,6 +668,11 @@ impl Tool for FetchUrlTool {
         if !url.starts_with("http://") && !url.starts_with("https://") {
             return Err(anyhow!("URL must start with http:// or https://"));
         }
+        if is_blocked_ssrf_url(url) {
+            return Err(anyhow!(
+                "SECURITY_BLOCKED: Access to localhost, private LAN, or cloud metadata URLs is forbidden (SSRF protection)."
+            ));
+        }
 
         let client = reqwest::Client::builder()
             .user_agent("Mozilla/5.0 (compatible; OmniAgent/1.0)")
@@ -774,7 +779,49 @@ fn extract_meta_tag(html: &str, name: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
-pub fn strip_html_to_text(html: &str) -> String {
+pub fn is_blocked_ssrf_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+        .unwrap_or("");
+    let authority = rest.split('/').next().unwrap_or("");
+    // Strip userinfo@ if present
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = host_port
+        .trim_start_matches('[')
+        .split(']')
+        .next()
+        .unwrap_or(host_port)
+        .split(':')
+        .next()
+        .unwrap_or("");
+
+    if host.is_empty()
+        || host == "localhost"
+        || host == "::1"
+        || host == "0.0.0.0"
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || host == "metadata.google.internal"
+        || host.starts_with("127.")
+        || host.starts_with("10.")
+        || host.starts_with("192.168.")
+        || host.starts_with("169.254.")
+    {
+        return true;
+    }
+    if let Some(r) = host.strip_prefix("172.") {
+        if let Some(oct) = r.split('.').next().and_then(|s| s.parse::<u8>().ok()) {
+            if (16..=31).contains(&oct) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn strip_html_to_text(html: &str) -> String {
     let mut out = String::with_capacity(html.len().min(16384));
     let mut in_tag = false;
     let mut last_space = false;

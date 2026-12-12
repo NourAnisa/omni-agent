@@ -416,6 +416,46 @@ async function renderPromptsMenu() {
   }
 }
 
+let cachedVoices = [];
+if ("speechSynthesis" in window) {
+  const loadV = () => { cachedVoices = window.speechSynthesis.getVoices() || []; };
+  loadV();
+  window.speechSynthesis.onvoiceschanged = loadV;
+}
+
+function pickBestNaturalVoice(langCode) {
+  const voices = cachedVoices.length ? cachedVoices : (window.speechSynthesis.getVoices() || []);
+  const prefix = langCode.slice(0, 2).toLowerCase();
+  const sameLang = voices.filter((v) => (v.lang || "").toLowerCase().startsWith(prefix));
+  if (!sameLang.length) return null;
+  // Prefer Microsoft Neural Online voices (Gadis / Ardi / Aria / Jenny) & Google voices over robotic SAPI5
+  const scored = sameLang
+    .map((v) => {
+      const n = (v.name || "").toLowerCase();
+      let score = 0;
+      if (n.includes("natural") || n.includes("neural")) score += 50;
+      if (n.includes("online")) score += 30;
+      if (n.includes("gadis") || n.includes("aria") || n.includes("jenny")) score += 25;
+      if (n.includes("ardi") || n.includes("guy")) score += 20;
+      if (n.includes("google")) score += 22;
+      if (n.includes("andika") || n.includes("david") || n.includes("zira")) score -= 15;
+      return { v, score };
+    })
+    .sort((a, b) => b.score - a.score);
+  return scored[0]?.v || sameLang[0];
+}
+
+function cleanSpeechText(text) {
+  return String(text || "")
+    .replace(/```[\s\S]*?```/g, " (blok kode) ")
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, " ")
+    .replace(/https?:\/\/\S+/g, " ")
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, " ")
+    .replace(/[#*_`>|~]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function speakText(text, btn) {
   if (!("speechSynthesis" in window)) {
     alert("Browser ini belum mendukung Text-to-Speech.");
@@ -426,9 +466,15 @@ function speakText(text, btn) {
     btn.textContent = "🔊 Bacakan";
     return;
   }
-  const clean = String(text || "").replace(/```[\s\S]*?```/g, " (blok kode) ").replace(/[*#`]/g, "");
-  const utter = new SpeechSynthesisUtterance(clean.slice(0, 1200));
-  utter.lang = currentLang === "en" ? "en-US" : "id-ID";
+  const clean = cleanSpeechText(text).slice(0, 1400);
+  if (!clean) return;
+  const lang = currentLang === "en" ? "en-US" : "id-ID";
+  const utter = new SpeechSynthesisUtterance(clean);
+  utter.lang = lang;
+  const bestVoice = pickBestNaturalVoice(lang);
+  if (bestVoice) utter.voice = bestVoice;
+  utter.rate = 1.04;
+  utter.pitch = 1.0;
   utter.onstart = () => (btn.textContent = "⏹ Stop Suara");
   utter.onend = () => (btn.textContent = "🔊 Bacakan");
   utter.onerror = () => (btn.textContent = "🔊 Bacakan");
@@ -1743,13 +1789,15 @@ function speakHandsFree(text) {
   if (!("speechSynthesis" in window)) return;
   try {
     window.speechSynthesis.cancel();
-    const clean = String(text || "")
-      .replace(/```[\s\S]*?```/g, " ")
-      .replace(/!\[[^\]]*\]\([^)]+\)/g, " ")
-      .replace(/[#*_`>]/g, " ")
-      .slice(0, 700);
+    const clean = cleanSpeechText(text).slice(0, 800);
+    if (!clean) return;
+    const lang = currentLang === "en" ? "en-US" : "id-ID";
     const u = new SpeechSynthesisUtterance(clean);
-    u.lang = currentLang === "en" ? "en-US" : "id-ID";
+    u.lang = lang;
+    const bestVoice = pickBestNaturalVoice(lang);
+    if (bestVoice) u.voice = bestVoice;
+    u.rate = 1.04;
+    u.pitch = 1.0;
     u.onend = () => {
       if (handsFreeVoice) {
         setTimeout(() => {

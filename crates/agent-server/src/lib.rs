@@ -8,10 +8,11 @@ use agent_sandbox::{LocalWorkspace, WorkspaceSandbox};
 use agent_scheduler::SchedulerEngine;
 use anyhow::Result;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{header, StatusCode};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
+use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::response::{Html, IntoResponse};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use futures_util::stream::Stream;
@@ -22,7 +23,6 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex;
-use tower_http::cors::{Any, CorsLayer};
 use tracing::info;
 use uuid::Uuid;
 
@@ -1617,11 +1617,6 @@ pub async fn build_router(
         nodes: Mutex::new(Vec::new()),
     });
 
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
-
     let app = Router::new()
         .route("/", get(ui_index))
         .route("/styles.css", get(ui_css))
@@ -1683,10 +1678,123 @@ pub async fn build_router(
         .route("/api/jobs", get(list_jobs_handler).post(add_job_handler))
         .route("/api/dream", post(dream_handler))
         .route("/ws", get(ws_handler))
-        .layer(cors)
+        .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
+        .layer(middleware::from_fn(security_guard_middleware))
         .with_state(state);
 
     Ok(app)
+}
+
+/// Strict anti-CSRF, anti-DNS-Rebinding, strict-CORS, and HTTP Security Headers middleware.
+/// Blocks ANY external website (e.g. https://evil.com) from calling localhost APIs like /api/exec.
+async fn security_guard_middleware(req: Request, next: Next) -> Response {
+    // 1. Anti-DNS-Rebinding: validate Host header is loopback or private RFC1918 LAN IP
+    if let Some(host) = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+    {
+        if !is_trusted_host(host) {
+            return (
+                StatusCode::FORBIDDEN,
+                "SECURITY_BLOCKED: Untrusted Host header (DNS rebinding protection)",
+            )
+                .into_response();
+        }
+    }
+
+    // 2. Anti-CSRF / Strict CORS: reject any untrusted Origin (e.g. malicious website in browser)
+    let origin_header = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+
+    if let Some(ref origin) = origin_header {
+        if !is_trusted_origin(origin) {
+            return (
+                StatusCode::FORBIDDEN,
+                "SECURITY_BLOCKED: Cross-origin request from untrusted website denied",
+            )
+                .into_response();
+        }
+        // Handle preflight OPTIONS cleanly for trusted origins (browser extension / same-LAN)
+        if req.method() == Method::OPTIONS {
+            let mut resp = StatusCode::NO_CONTENT.into_response();
+            apply_security_headers(resp.headers_mut(), Some(origin));
+            return resp;
+        }
+    }
+
+    let mut resp = next.run(req).await;
+    apply_security_headers(resp.headers_mut(), origin_header.as_deref());
+    resp
+}
+
+fn is_trusted_host(host: &str) -> bool {
+    let bare = host
+        .trim()
+        .trim_start_matches('[')
+        .split(']')
+        .next()
+        .unwrap_or(host);
+    let h = bare.split(':').next().unwrap_or(bare).to_ascii_lowercase();
+    h == "127.0.0.1"
+        || h == "localhost"
+        || h == "::1"
+        || h.starts_with("192.168.")
+        || h.starts_with("10.")
+        || is_rfc1918_172(&h)
+}
+
+fn is_trusted_origin(origin: &str) -> bool {
+    let o = origin.trim().to_ascii_lowercase();
+    if o.starts_with("chrome-extension://") || o.starts_with("edge-extension://") {
+        return true;
+    }
+    let rest = o
+        .strip_prefix("http://")
+        .or_else(|| o.strip_prefix("https://"))
+        .unwrap_or("");
+    if rest.is_empty() {
+        return false;
+    }
+    let host_port = rest.split('/').next().unwrap_or("");
+    is_trusted_host(host_port)
+}
+
+fn is_rfc1918_172(ip: &str) -> bool {
+    if let Some(rest) = ip.strip_prefix("172.") {
+        if let Some(second) = rest.split('.').next().and_then(|s| s.parse::<u8>().ok()) {
+            return (16..=31).contains(&second);
+        }
+    }
+    false
+}
+
+fn apply_security_headers(headers: &mut axum::http::HeaderMap, trusted_origin: Option<&str>) {
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    if let Some(orig) = trusted_origin {
+        if let Ok(val) = HeaderValue::from_str(orig) {
+            headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_METHODS,
+                HeaderValue::from_static("GET, POST, DELETE, OPTIONS"),
+            );
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_HEADERS,
+                HeaderValue::from_static("Content-Type, Authorization"),
+            );
+        }
+    }
 }
 
 pub async fn run_server(

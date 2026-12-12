@@ -528,6 +528,13 @@ fn is_newer_version(latest: &str, current: &str) -> bool {
 }
 
 pub async fn download_and_launch_update(url: &str) -> Result<String> {
+    // Strict allowlist: ONLY allow official GitHub Releases .exe from NourAnisa/omni-agent
+    const ALLOWED_PREFIX: &str = "https://github.com/NourAnisa/omni-agent/releases/download/";
+    if !url.starts_with(ALLOWED_PREFIX) || !url.ends_with(".exe") || url.contains("..") {
+        return Err(anyhow!(
+            "SECURITY_BLOCKED: URL update tidak diizinkan (hanya rilis resmi NourAnisa/omni-agent)."
+        ));
+    }
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(90))
         .user_agent("OmniAgent-Updater")
