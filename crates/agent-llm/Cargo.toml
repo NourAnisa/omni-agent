@@ -1,0 +1,14 @@
+[package]
+name = "agent-llm"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+agent-proto = { path = "../agent-proto" }
+anyhow.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true

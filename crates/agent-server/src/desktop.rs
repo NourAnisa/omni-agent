@@ -1,0 +1,112 @@
+use agent_proto::AgentConfig;
+use agent_server::run_server;
+use anyhow::{Context, Result};
+use clap::Parser;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::Duration;
+
+#[derive(Parser)]
+#[command(
+    name = "omni-desktop",
+    version,
+    about = "Omni Agent Desktop — Launches the local Rust daemon and opens the native App-mode Desktop Window (OpenHands + Antigravity style)"
+)]
+struct Args {
+    /// Path to config.toml (defaults to ~/.omni-agent/config.toml)
+    #[arg(short, long)]
+    config: Option<PathBuf>,
+
+    /// Target workspace directory
+    #[arg(short, long)]
+    workspace: Option<PathBuf>,
+
+    /// Override port (defaults to config daemon.port = 18790)
+    #[arg(short, long)]
+    port: Option<u16>,
+
+    /// Also allow Android/iPhone on the same Wi-Fi/Tailscale to connect (binds 0.0.0.0)
+    #[arg(long, default_value_t = false)]
+    lan: bool,
+}
+
+fn open_desktop_app_window(url: &str) {
+    let app_arg = format!("--app={url}");
+
+    #[cfg(target_os = "windows")]
+    {
+        let candidates = [
+            "msedge",
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            "chrome",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        ];
+        for bin in candidates {
+            if Command::new(bin)
+                .args([&app_arg, "--window-size=1360,860"])
+                .spawn()
+                .is_ok()
+            {
+                return;
+            }
+        }
+        let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open")
+            .args(["-na", "Google Chrome", "--args", &app_arg])
+            .spawn()
+            .or_else(|_| Command::new("open").arg(url).spawn());
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let candidates = [
+            "google-chrome",
+            "chromium",
+            "chromium-browser",
+            "brave-browser",
+        ];
+        for bin in candidates {
+            if Command::new(bin).arg(&app_arg).spawn().is_ok() {
+                return;
+            }
+        }
+        let _ = Command::new("xdg-open").arg(url).spawn();
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
+    let args = Args::parse();
+    let (config, config_path) = AgentConfig::load_or_init(args.config)?;
+    let workspace_dir = args
+        .workspace
+        .unwrap_or(std::env::current_dir().context("failed to get cwd")?);
+    let port = args.port.unwrap_or(config.daemon.port);
+    let host = if args.lan {
+        "0.0.0.0".to_string()
+    } else {
+        config.daemon.host.clone()
+    };
+    let url = format!("http://127.0.0.1:{port}/");
+
+    let launch_url = url.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        println!("Opening Omni Agent Desktop Window -> {launch_url}");
+        open_desktop_app_window(&launch_url);
+    });
+
+    run_server(config, config_path, workspace_dir, &host, port).await
+}

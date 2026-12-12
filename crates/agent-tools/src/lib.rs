@@ -1,0 +1,653 @@
+use agent_memory::MemoryStore;
+use agent_proto::{Artifact, ArtifactKind, SecurityConfig, ToolSchema};
+use agent_sandbox::{LocalWorkspace, WorkspaceSandbox};
+use anyhow::{anyhow, Context, Result};
+use async_trait::async_trait;
+use chrono::Utc;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::process::Command;
+use uuid::Uuid;
+
+pub struct ToolContext {
+    pub workspace_dir: PathBuf,
+    pub session_id: String,
+    pub memory: MemoryStore,
+    pub security: SecurityConfig,
+    pub sandbox: Arc<dyn WorkspaceSandbox>,
+}
+
+impl ToolContext {
+    pub fn local(
+        workspace_dir: PathBuf,
+        session_id: String,
+        memory: MemoryStore,
+        security: SecurityConfig,
+    ) -> Self {
+        let sandbox = Arc::new(LocalWorkspace::new(workspace_dir.clone()));
+        Self {
+            workspace_dir,
+            session_id,
+            memory,
+            security,
+            sandbox,
+        }
+    }
+}
+
+#[async_trait]
+pub trait Tool: Send + Sync {
+    fn schema(&self) -> ToolSchema;
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String>;
+}
+
+pub struct ToolRegistry {
+    tools: HashMap<String, Box<dyn Tool>>,
+}
+
+impl ToolRegistry {
+    pub fn with_builtins() -> Self {
+        let mut reg = Self {
+            tools: HashMap::new(),
+        };
+        reg.register(Box::new(ReadFileHashlineTool));
+        reg.register(Box::new(WriteFileTool));
+        reg.register(Box::new(EditFileAnchoredTool));
+        reg.register(Box::new(ListDirTool));
+        reg.register(Box::new(RepoMapTool));
+        reg.register(Box::new(SearchTextTool));
+        reg.register(Box::new(RunShellTool));
+        reg.register(Box::new(GitCheckpointTool));
+        reg.register(Box::new(SaveMemoryTool));
+        reg.register(Box::new(SaveSkillTool));
+        reg.register(Box::new(WriteArtifactTool));
+        reg
+    }
+
+    pub fn register(&mut self, tool: Box<dyn Tool>) {
+        let name = tool.schema().name;
+        self.tools.insert(name, tool);
+    }
+
+    pub fn schemas(&self) -> Vec<ToolSchema> {
+        let mut list: Vec<ToolSchema> = self.tools.values().map(|t| t.schema()).collect();
+        list.sort_by(|a, b| a.name.cmp(&b.name));
+        list
+    }
+
+    pub async fn execute(&self, ctx: &ToolContext, name: &str, args: Value) -> Result<String> {
+        let tool = self
+            .tools
+            .get(name)
+            .ok_or_else(|| anyhow!("unknown tool: {name}"))?;
+        tool.execute(ctx, args).await
+    }
+}
+
+fn resolve_safe_path(workspace: &Path, rel: &str) -> Result<PathBuf> {
+    let candidate = if Path::new(rel).is_absolute() {
+        PathBuf::from(rel)
+    } else {
+        workspace.join(rel)
+    };
+    Ok(candidate)
+}
+
+/// Computes a short 4-hex-char anchor hash for a line (omp.sh hashline-inspired).
+pub fn line_hash(line: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(line.as_bytes());
+    let digest = hasher.finalize();
+    hex::encode(&digest[..2])
+}
+
+/// 1. Read file with line numbers and short line hashes for safe anchored edits.
+struct ReadFileHashlineTool;
+
+#[async_trait]
+impl Tool for ReadFileHashlineTool {
+    fn schema(&self) -> ToolSchema {
+        ToolSchema {
+            name: "read_file".into(),
+            description:
+                "Read a file with line numbers and short hashline anchors (L<num>:<hash>|content)."
+                    .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Relative or absolute path to file" },
+                    "start_line": { "type": "integer", "description": "1-based start line (optional)" },
+                    "end_line": { "type": "integer", "description": "1-based end line (optional)" }
+                },
+                "required": ["path"]
+            }),
+        }
+    }
+
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String> {
+        let path_str = args["path"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing 'path'"))?;
+        let path = resolve_safe_path(&ctx.workspace_dir, path_str)?;
+        let content = fs::read_to_string(&path)
+            .with_context(|| format!("failed to read {}", path.display()))?;
+        let lines: Vec<&str> = content.lines().collect();
+        let start = args["start_line"].as_u64().unwrap_or(1).max(1) as usize;
+        let end = args["end_line"]
+            .as_u64()
+            .map(|v| v as usize)
+            .unwrap_or(lines.len().min(start + 250))
+            .min(lines.len());
+
+        let mut out = String::new();
+        for (idx, line) in lines.iter().enumerate().take(end).skip(start - 1) {
+            out.push_str(&format!("{}:{}|{}\n", idx + 1, line_hash(line), line));
+        }
+        Ok(out)
+    }
+}
+
+/// 2. Write or create a file.
+struct WriteFileTool;
+
+#[async_trait]
+impl Tool for WriteFileTool {
+    fn schema(&self) -> ToolSchema {
+        ToolSchema {
+            name: "write_file".into(),
+            description: "Create or overwrite a file with the given content.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "content": { "type": "string" }
+                },
+                "required": ["path", "content"]
+            }),
+        }
+    }
+
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String> {
+        let path_str = args["path"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing 'path'"))?;
+        let content = args["content"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing 'content'"))?;
+        let path = resolve_safe_path(&ctx.workspace_dir, path_str)?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&path, content)?;
+        Ok(format!(
+            "Wrote {} bytes to {}",
+            content.len(),
+            path.display()
+        ))
+    }
+}
+
+/// 3. Anchored / exact target replacement edit (rejects stale/missing anchors).
+struct EditFileAnchoredTool;
+
+#[async_trait]
+impl Tool for EditFileAnchoredTool {
+    fn schema(&self) -> ToolSchema {
+        ToolSchema {
+            name: "edit_file".into(),
+            description: "Replace an exact target snippet in a file. Fails safely if target is missing or ambiguous.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "target": { "type": "string", "description": "Exact text to replace" },
+                    "replacement": { "type": "string", "description": "Replacement text" }
+                },
+                "required": ["path", "target", "replacement"]
+            }),
+        }
+    }
+
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String> {
+        let path_str = args["path"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing 'path'"))?;
+        let target = args["target"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing 'target'"))?;
+        let replacement = args["replacement"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing 'replacement'"))?;
+        let path = resolve_safe_path(&ctx.workspace_dir, path_str)?;
+        let content = fs::read_to_string(&path)?;
+
+        let count = content.matches(target).count();
+        if count == 0 {
+            return Err(anyhow!("target snippet not found in {}", path.display()));
+        }
+        if count > 1 {
+            return Err(anyhow!(
+                "target snippet matched {count} times in {}; provide more surrounding context",
+                path.display()
+            ));
+        }
+
+        let updated = content.replacen(target, replacement, 1);
+        fs::write(&path, updated)?;
+        Ok(format!("Successfully edited {}", path.display()))
+    }
+}
+
+/// 4. List directory contents.
+struct ListDirTool;
+
+#[async_trait]
+impl Tool for ListDirTool {
+    fn schema(&self) -> ToolSchema {
+        ToolSchema {
+            name: "list_dir".into(),
+            description: "List files and folders inside a directory.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Directory path (default: workspace root)" }
+                }
+            }),
+        }
+    }
+
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String> {
+        let rel = args["path"].as_str().unwrap_or(".");
+        let dir = resolve_safe_path(&ctx.workspace_dir, rel)?;
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            let kind = if meta.is_dir() { "dir " } else { "file" };
+            entries.push(format!("[{kind}] {}", entry.file_name().to_string_lossy()));
+        }
+        entries.sort();
+        Ok(entries.join("\n"))
+    }
+}
+
+/// 5. Run shell command via the active swappable WorkspaceSandbox (Local, Docker, or Git Worktree).
+struct RunShellTool;
+
+#[async_trait]
+impl Tool for RunShellTool {
+    fn schema(&self) -> ToolSchema {
+        ToolSchema {
+            name: "run_shell".into(),
+            description: "Execute a shell command inside the active workspace sandbox (local, docker, or git-worktree).".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "command": { "type": "string", "description": "Shell command to execute" }
+                },
+                "required": ["command"]
+            }),
+        }
+    }
+
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String> {
+        let cmd = args["command"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing 'command'"))?;
+
+        let out = ctx.sandbox.exec(cmd).await?;
+        Ok(format!(
+            "sandbox: {}\nexit_code: {}\n--- stdout ---\n{}\n--- stderr ---\n{}",
+            ctx.sandbox.kind(),
+            out.exit_code,
+            out.stdout,
+            out.stderr
+        ))
+    }
+}
+
+/// 5b. Fast multi-language symbol map (Rust, JS/TS, Python, Go) for code intelligence.
+struct RepoMapTool;
+
+#[async_trait]
+impl Tool for RepoMapTool {
+    fn schema(&self) -> ToolSchema {
+        ToolSchema {
+            name: "repo_map".into(),
+            description: "Generate a compact map of source files and top-level symbols (fn, struct, trait, impl, class, def) in the workspace.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Subdirectory to scan (default: workspace root)" },
+                    "max_files": { "type": "integer", "description": "Max files to inspect (default: 40)" }
+                }
+            }),
+        }
+    }
+
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String> {
+        let rel = args["path"].as_str().unwrap_or(".");
+        let max_files = args["max_files"].as_u64().unwrap_or(40) as usize;
+        let root = resolve_safe_path(&ctx.workspace_dir, rel)?;
+        let mut files = Vec::new();
+        collect_source_files(&root, &mut files, max_files);
+
+        let mut out = String::new();
+        for file in files {
+            let display = file
+                .strip_prefix(&ctx.workspace_dir)
+                .unwrap_or(&file)
+                .display();
+            if let Ok(content) = fs::read_to_string(&file) {
+                let symbols = extract_symbols(&content);
+                if !symbols.is_empty() {
+                    out.push_str(&format!("\n## {display}\n"));
+                    for sym in symbols.into_iter().take(25) {
+                        out.push_str(&format!("  {sym}\n"));
+                    }
+                }
+            }
+        }
+
+        if out.is_empty() {
+            Ok("(no source symbols found)".into())
+        } else {
+            Ok(out)
+        }
+    }
+}
+
+/// 5c. Fast recursive text search across workspace files.
+struct SearchTextTool;
+
+#[async_trait]
+impl Tool for SearchTextTool {
+    fn schema(&self) -> ToolSchema {
+        ToolSchema {
+            name: "search_text".into(),
+            description: "Search for a text substring across workspace source files (skips target/, .git/, node_modules/).".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Substring to search for" },
+                    "path": { "type": "string", "description": "Optional subdirectory" }
+                },
+                "required": ["query"]
+            }),
+        }
+    }
+
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String> {
+        let query = args["query"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing 'query'"))?;
+        let rel = args["path"].as_str().unwrap_or(".");
+        let root = resolve_safe_path(&ctx.workspace_dir, rel)?;
+
+        let mut files = Vec::new();
+        collect_source_files(&root, &mut files, 200);
+        let mut matches = Vec::new();
+
+        for file in files {
+            if let Ok(content) = fs::read_to_string(&file) {
+                let display = file
+                    .strip_prefix(&ctx.workspace_dir)
+                    .unwrap_or(&file)
+                    .display()
+                    .to_string();
+                for (idx, line) in content.lines().enumerate() {
+                    if line.contains(query) {
+                        matches.push(format!("{}:{}: {}", display, idx + 1, line.trim()));
+                        if matches.len() >= 50 {
+                            break;
+                        }
+                    }
+                }
+            }
+            if matches.len() >= 50 {
+                break;
+            }
+        }
+
+        if matches.is_empty() {
+            Ok(format!("No matches for '{query}'"))
+        } else {
+            Ok(matches.join("\n"))
+        }
+    }
+}
+
+fn collect_source_files(dir: &Path, out: &mut Vec<PathBuf>, limit: usize) {
+    if out.len() >= limit {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+
+    for path in paths {
+        if out.len() >= limit {
+            break;
+        }
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if name.starts_with('.')
+            || matches!(
+                name,
+                "target" | "node_modules" | "dist" | "build" | "__pycache__" | "vendor"
+            )
+        {
+            continue;
+        }
+        if path.is_dir() {
+            collect_source_files(&path, out, limit);
+        } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            if matches!(
+                ext,
+                "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "py" | "go" | "toml" | "md"
+            ) {
+                out.push(path);
+            }
+        }
+    }
+}
+
+pub fn extract_symbols(content: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (idx, line) in content.lines().enumerate() {
+        let trimmed = line.trim();
+        let is_sym = trimmed.starts_with("pub fn ")
+            || trimmed.starts_with("pub async fn ")
+            || trimmed.starts_with("fn ")
+            || trimmed.starts_with("async fn ")
+            || trimmed.starts_with("pub struct ")
+            || trimmed.starts_with("struct ")
+            || trimmed.starts_with("pub enum ")
+            || trimmed.starts_with("enum ")
+            || trimmed.starts_with("pub trait ")
+            || trimmed.starts_with("trait ")
+            || trimmed.starts_with("impl ")
+            || trimmed.starts_with("export function ")
+            || trimmed.starts_with("export class ")
+            || trimmed.starts_with("def ")
+            || trimmed.starts_with("class ");
+        if is_sym {
+            let preview: String = trimmed.chars().take(90).collect();
+            out.push(format!("L{}: {preview}", idx + 1));
+        }
+    }
+    out
+}
+
+/// 6. Git checkpoint & rollback (Hermes-inspired).
+struct GitCheckpointTool;
+
+#[async_trait]
+impl Tool for GitCheckpointTool {
+    fn schema(&self) -> ToolSchema {
+        ToolSchema {
+            name: "git_checkpoint".into(),
+            description: "Create a lightweight git stash checkpoint or inspect git status before risky edits.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["status", "snapshot"] },
+                    "label": { "type": "string" }
+                },
+                "required": ["action"]
+            }),
+        }
+    }
+
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String> {
+        let action = args["action"].as_str().unwrap_or("status");
+        let output = match action {
+            "snapshot" => {
+                let label = args["label"].as_str().unwrap_or("omni-checkpoint");
+                Command::new("git")
+                    .args(["stash", "push", "-u", "-m", label])
+                    .current_dir(&ctx.workspace_dir)
+                    .output()
+                    .await?
+            }
+            _ => {
+                Command::new("git")
+                    .args(["status", "--short"])
+                    .current_dir(&ctx.workspace_dir)
+                    .output()
+                    .await?
+            }
+        };
+        Ok(format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    }
+}
+
+/// 7. Save curated long-term memory entry to MEMORY.md.
+struct SaveMemoryTool;
+
+#[async_trait]
+impl Tool for SaveMemoryTool {
+    fn schema(&self) -> ToolSchema {
+        ToolSchema {
+            name: "save_memory".into(),
+            description: "Persist an important user preference or project fact into MEMORY.md."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "entry": { "type": "string" }
+                },
+                "required": ["entry"]
+            }),
+        }
+    }
+
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String> {
+        let entry = args["entry"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing 'entry'"))?;
+        ctx.memory.append_memory(entry, true)?;
+        Ok("Saved entry to MEMORY.md".into())
+    }
+}
+
+/// 8. Save a reusable skill (Hermes self-improving skill loop).
+struct SaveSkillTool;
+
+#[async_trait]
+impl Tool for SaveSkillTool {
+    fn schema(&self) -> ToolSchema {
+        ToolSchema {
+            name: "save_skill".into(),
+            description: "Save a solved multi-step workflow as a reusable Markdown skill under skills/learned/.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "content": { "type": "string" }
+                },
+                "required": ["name", "content"]
+            }),
+        }
+    }
+
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String> {
+        let name = args["name"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing 'name'"))?;
+        let content = args["content"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing 'content'"))?;
+        let path = ctx.memory.save_learned_skill(name, content)?;
+        Ok(format!("Saved learned skill to {}", path.display()))
+    }
+}
+
+/// 9. Write structured artifact (Antigravity-inspired).
+struct WriteArtifactTool;
+
+#[async_trait]
+impl Tool for WriteArtifactTool {
+    fn schema(&self) -> ToolSchema {
+        ToolSchema {
+            name: "write_artifact".into(),
+            description: "Write a structured session artifact (plan.md, checklist.md, report.md)."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["plan", "checklist", "diff", "report"] },
+                    "content": { "type": "string" }
+                },
+                "required": ["name", "content"]
+            }),
+        }
+    }
+
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String> {
+        let name = args["name"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing 'name'"))?;
+        let content = args["content"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing 'content'"))?;
+        let kind = match args["kind"].as_str().unwrap_or("report") {
+            "plan" => ArtifactKind::Plan,
+            "checklist" => ArtifactKind::Checklist,
+            "diff" => ArtifactKind::Diff,
+            _ => ArtifactKind::Report,
+        };
+        let artifact = Artifact {
+            id: Uuid::new_v4(),
+            name: name.to_string(),
+            kind,
+            content: content.to_string(),
+            created_at: Utc::now(),
+        };
+        let path = ctx.memory.save_artifact(&ctx.session_id, &artifact)?;
+        Ok(format!("Saved artifact to {}", path.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_hash_is_deterministic_4_chars() {
+        let h1 = line_hash("fn main() {}");
+        let h2 = line_hash("fn main() {}");
+        assert_eq!(h1, h2);
+        assert_eq!(h1.len(), 4);
+    }
+}

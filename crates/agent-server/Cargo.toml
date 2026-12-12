@@ -1,0 +1,36 @@
+[package]
+name = "agent-server"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "agent_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "omni-server"
+path = "src/main.rs"
+
+[[bin]]
+name = "omni-desktop"
+path = "src/desktop.rs"
+
+[dependencies]
+agent-core = { path = "../agent-core" }
+agent-gateway = { path = "../agent-gateway" }
+agent-proto = { path = "../agent-proto" }
+agent-sandbox = { path = "../agent-sandbox" }
+agent-scheduler = { path = "../agent-scheduler" }
+anyhow.workspace = true
+axum.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true
+uuid.workspace = true

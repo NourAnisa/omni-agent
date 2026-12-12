@@ -1,0 +1,12 @@
+[package]
+name = "agent-memory"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+agent-proto = { path = "../agent-proto" }
+anyhow.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+serde_json.workspace = true
+uuid.workspace = true

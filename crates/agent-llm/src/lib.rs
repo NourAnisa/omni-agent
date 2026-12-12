@@ -1,0 +1,308 @@
+pub mod compaction;
+pub mod tool_parser;
+
+use agent_proto::{
+    AgentConfig, ChatMessage, MessageRole, ModelRole, ProviderConfig, ToolCall, ToolSchema,
+};
+use anyhow::{anyhow, Context, Result};
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::time::Duration;
+use tracing::{info, warn};
+
+use crate::compaction::compact_messages;
+use crate::tool_parser::{extract_xml_tool_calls, render_fallback_tools_prompt};
+
+#[derive(Debug, Clone)]
+pub struct CompletionResponse {
+    pub provider: String,
+    pub model: String,
+    pub content: String,
+    pub tool_calls: Vec<ToolCall>,
+}
+
+/// Multi-provider LLM Router with Model Roles and automatic failover
+/// (Devra 9Router primary -> Bansos Router fallback).
+pub struct ModelRouter {
+    config: AgentConfig,
+    http: Client,
+}
+
+impl ModelRouter {
+    pub fn new(config: AgentConfig) -> Result<Self> {
+        let http = Client::builder()
+            .user_agent("omni-agent/0.1.0")
+            .build()
+            .context("failed to build reqwest client")?;
+        Ok(Self { config, http })
+    }
+
+    /// Executes a chat completion for the requested `ModelRole`, trying each configured
+    /// candidate (`provider/model`) in order with failover on error.
+    pub async fn complete(
+        &self,
+        role: ModelRole,
+        messages: &[ChatMessage],
+        tools: &[ToolSchema],
+    ) -> Result<CompletionResponse> {
+        let candidates = self.config.roles.candidates_for(role);
+        if candidates.is_empty() {
+            return Err(anyhow!("no model candidates configured for role {role}"));
+        }
+
+        let compacted = compact_messages(
+            messages,
+            self.config.memory.max_context_chars,
+            self.config.memory.protect_recent_messages,
+        );
+
+        let mut last_err = None;
+        for spec in candidates {
+            let Some((provider_name, model_id)) = spec.split_once('/') else {
+                warn!(spec = %spec, "invalid model spec, expected provider/model");
+                continue;
+            };
+            let Some(provider_cfg) = self.config.providers.get(provider_name) else {
+                warn!(provider = %provider_name, "provider not found in config");
+                continue;
+            };
+
+            info!(role = %role, provider = %provider_name, model = %model_id, "dispatching LLM request");
+            match self
+                .call_provider(provider_name, provider_cfg, model_id, &compacted, tools)
+                .await
+            {
+                Ok(resp) => return Ok(resp),
+                Err(err) => {
+                    warn!(
+                        provider = %provider_name,
+                        model = %model_id,
+                        error = %err,
+                        "provider call failed, failing over to next candidate"
+                    );
+                    last_err = Some(err);
+                }
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| anyhow!("all candidates failed for role {role}")))
+    }
+
+    async fn call_provider(
+        &self,
+        provider_name: &str,
+        cfg: &ProviderConfig,
+        model_id: &str,
+        messages: &[ChatMessage],
+        tools: &[ToolSchema],
+    ) -> Result<CompletionResponse> {
+        let url = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
+        let mut wire_messages: Vec<Value> = Vec::with_capacity(messages.len());
+
+        for (i, msg) in messages.iter().enumerate() {
+            let mut content = msg.content.clone();
+            // Inject XML tool instructions into system prompt when provider uses fallback tool mode
+            if i == 0 && msg.role == MessageRole::System && !cfg.native_tools && !tools.is_empty() {
+                content.push_str(&render_fallback_tools_prompt(tools));
+            }
+
+            let mut obj = json!({
+                "role": match msg.role {
+                    MessageRole::System => "system",
+                    MessageRole::User => "user",
+                    MessageRole::Assistant => "assistant",
+                    MessageRole::Tool => if cfg.native_tools { "tool" } else { "user" },
+                },
+                "content": if !cfg.native_tools && msg.role == MessageRole::Tool {
+                    format!(
+                        "<tool_result name=\"{}\">\n{}\n</tool_result>",
+                        msg.name.as_deref().unwrap_or("tool"),
+                        content
+                    )
+                } else {
+                    content
+                }
+            });
+
+            if cfg.native_tools {
+                if let Some(id) = &msg.tool_call_id {
+                    obj["tool_call_id"] = json!(id);
+                }
+                if !msg.tool_calls.is_empty() {
+                    let tc_json: Vec<Value> = msg
+                        .tool_calls
+                        .iter()
+                        .map(|tc| {
+                            json!({
+                                "id": tc.id,
+                                "type": "function",
+                                "function": {
+                                    "name": tc.name,
+                                    "arguments": serde_json::to_string(&tc.arguments).unwrap_or_else(|_| "{}".into())
+                                }
+                            })
+                        })
+                        .collect();
+                    obj["tool_calls"] = Value::Array(tc_json);
+                }
+            }
+
+            wire_messages.push(obj);
+        }
+
+        let mut body = json!({
+            "model": model_id,
+            "messages": wire_messages,
+            "temperature": 0.2
+        });
+
+        if cfg.native_tools && !tools.is_empty() {
+            let wire_tools: Vec<Value> = tools
+                .iter()
+                .map(|t| {
+                    json!({
+                        "type": "function",
+                        "function": {
+                            "name": t.name,
+                            "description": t.description,
+                            "parameters": t.parameters
+                        }
+                    })
+                })
+                .collect();
+            body["tools"] = Value::Array(wire_tools);
+        }
+
+        // Retry once on transient network/5xx errors
+        let mut attempt = 0;
+        let raw_resp: OpenAiResponse = loop {
+            attempt += 1;
+            let res = self
+                .http
+                .post(&url)
+                .bearer_auth(&cfg.api_key)
+                .timeout(Duration::from_secs(cfg.timeout_secs))
+                .json(&body)
+                .send()
+                .await;
+
+            match res {
+                Ok(resp) if resp.status().is_success() => {
+                    break resp
+                        .json::<OpenAiResponse>()
+                        .await
+                        .context("failed to decode OpenAI-compatible JSON response")?;
+                }
+                Ok(resp) => {
+                    let status = resp.status();
+                    let text = resp.text().await.unwrap_or_default();
+                    if attempt < 2 && status.is_server_error() {
+                        tokio::time::sleep(Duration::from_millis(800)).await;
+                        continue;
+                    }
+                    return Err(anyhow!("HTTP {status} from {provider_name}: {text}"));
+                }
+                Err(err) => {
+                    if attempt < 2 {
+                        tokio::time::sleep(Duration::from_millis(800)).await;
+                        continue;
+                    }
+                    return Err(err).context(format!("request to {provider_name} failed"));
+                }
+            }
+        };
+
+        let choice = raw_resp
+            .choices
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow!("empty choices from {provider_name}/{model_id}"))?;
+
+        let raw_content = choice.message.content.unwrap_or_default();
+        let mut parsed_calls: Vec<ToolCall> = Vec::new();
+
+        if let Some(native_calls) = choice.message.tool_calls {
+            for nc in native_calls {
+                let args: Value = serde_json::from_str(&nc.function.arguments)
+                    .unwrap_or_else(|_| json!({ "raw": nc.function.arguments }));
+                parsed_calls.push(ToolCall {
+                    id: nc.id,
+                    name: nc.function.name,
+                    arguments: args,
+                });
+            }
+        }
+
+        // Also check XML fallback calls if native calls were empty
+        let content = if parsed_calls.is_empty() {
+            let (cleaned, xml_calls) = extract_xml_tool_calls(&raw_content);
+            parsed_calls.extend(xml_calls);
+            cleaned
+        } else {
+            raw_content
+        };
+
+        Ok(CompletionResponse {
+            provider: provider_name.to_string(),
+            model: model_id.to_string(),
+            content,
+            tool_calls: parsed_calls,
+        })
+    }
+
+    /// Quick health check against configured providers (`/models`).
+    pub async fn health_check(&self) -> Vec<(String, bool, String)> {
+        let mut results = Vec::new();
+        for (name, cfg) in &self.config.providers {
+            let url = format!("{}/models", cfg.base_url.trim_end_matches('/'));
+            match self
+                .http
+                .get(&url)
+                .bearer_auth(&cfg.api_key)
+                .timeout(Duration::from_secs(15))
+                .send()
+                .await
+            {
+                Ok(resp) if resp.status().is_success() => {
+                    results.push((name.clone(), true, format!("OK ({})", resp.status())));
+                }
+                Ok(resp) => {
+                    results.push((name.clone(), false, format!("HTTP {}", resp.status())));
+                }
+                Err(e) => {
+                    results.push((name.clone(), false, e.to_string()));
+                }
+            }
+        }
+        results
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct OpenAiResponse {
+    choices: Vec<OpenAiChoice>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct OpenAiChoice {
+    message: OpenAiMessage,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct OpenAiMessage {
+    content: Option<String>,
+    tool_calls: Option<Vec<OpenAiToolCall>>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct OpenAiToolCall {
+    id: String,
+    function: OpenAiFunctionCall,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct OpenAiFunctionCall {
+    name: String,
+    arguments: String,
+}

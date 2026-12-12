@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#d95d2b" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Omni Agent" />
+  <title>Omni Agent Desktop — Unified Rust AI Agent</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="/logo.png" />
+  <link rel="apple-touch-icon" href="/logo.png" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Top Desktop Title / Command Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <img src="/logo.png" alt="Omni Agent" class="brand-logo" />
+      <div class="brand-text">
+        <span class="brand-name">Omni Agent Desktop</span>
+        <span id="workspace-pill" class="workspace-pill">Loading workspace...</span>
+      </div>
+    </div>
+
+    <div class="topbar-center">
+      <label class="role-picker">
+        <span>Model Role</span>
+        <select id="global-role">
+          <option value="coding">coding</option>
+          <option value="reasoning">reasoning</option>
+          <option value="fast">fast</option>
+          <option value="vision">vision</option>
+          <option value="long_ctx">long_ctx</option>
+        </select>
+      </label>
+      <div id="daemon-status" class="status-pill online">● Connected</div>
+    </div>
+
+    <div class="topbar-actions">
+      <button id="btn-dream" class="btn-ghost" title="Run OpenClaw-style background memory curation">Dream Sweep</button>
+      <button id="btn-refresh" class="btn-ghost" title="Refresh workspace & state">Refresh</button>
+    </div>
+  </header>
+
+  <div class="app-shell">
+    <!-- Far-Left Activity Rail (Antigravity / VS Code style) -->
+    <aside class="activity-rail">
+      <button class="rail-btn active" data-view="workspace" title="Agent Workspace (Chat + Files + Terminal)">
+        <span>⌘</span><small>Agent</small>
+      </button>
+      <button class="rail-btn" data-view="swarm" title="Parallel Swarm Manager (Git Worktrees)">
+        <span>❖</span><small>Swarm</small>
+      </button>
+      <button class="rail-btn" data-view="endpoints" title="LLM Endpoints & Model Roles">
+        <span>⚡</span><small>Models</small>
+      </button>
+      <button class="rail-btn" data-view="memory" title="Local-First Memory (SOUL/USER/MEMORY.md & Skills)">
+        <span>◈</span><small>Memory</small>
+      </button>
+      <button class="rail-btn" data-view="channels" title="Scheduler, Telegram & Webhooks">
+        <span>◎</span><small>Hub</small>
+      </button>
+    </aside>
+
+    <!-- VIEW 1: 3-Pane Agent Workspace (OpenHands + Antigravity Desktop) -->
+    <main id="view-workspace" class="view active workspace-grid">
+      <!-- Left Explorer Pane -->
+      <section class="pane explorer-pane">
+        <div class="pane-header">
+          <span>WORKSPACE EXPLORER</span>
+          <button id="btn-reload-files" class="icon-btn" title="Reload files">↻</button>
+        </div>
+        <div id="file-tree" class="file-tree">Loading files...</div>
+      </section>
+
+      <!-- Center Agent Chat & Tool Execution Pane -->
+      <section class="pane chat-pane">
+        <div class="pane-header">
+          <span>AGENT SESSION</span>
+          <div class="quick-chips">
+            <button class="chip" data-prompt="Use repo_map to inspect this workspace and summarize the architecture.">Repo Map</button>
+            <button class="chip" data-prompt="Create an implementation plan artifact (plan.md) for improving this project.">Plan Artifact</button>
+            <button class="chip" data-prompt="Run git status via git_checkpoint and summarize changes.">Git Status</button>
+          </div>
+        </div>
+
+        <div id="chat-messages" class="chat-messages">
+          <div class="msg system">
+            <strong>Omni Agent Desktop</strong> is ready. Local-first Rust engine connected to your configured routers (<code>local_9router</code> / <code>local_bansos</code> / custom endpoints).
+          </div>
+        </div>
+
+        <form id="chat-form" class="chat-composer">
+          <textarea id="chat-input" rows="3" placeholder="Assign a task or goal to Omni Agent... (Ctrl+Enter to send)"></textarea>
+          <div class="composer-footer">
+            <span class="hint">Tools active: read_file, edit_file, repo_map, search_text, run_shell, git_checkpoint, artifacts</span>
+            <button type="submit" id="btn-send" class="btn-primary">Run Task</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Right Inspector Pane (File Viewer / Terminal / Artifacts) -->
+      <section class="pane inspector-pane">
+        <div class="pane-tabs">
+          <button class="ptab active" data-inspector="preview">Code Preview</button>
+          <button class="ptab" data-inspector="terminal">Terminal</button>
+          <button class="ptab" data-inspector="artifacts">Artifacts</button>
+        </div>
+
+        <div id="inspector-preview" class="inspector-body active">
+          <div id="preview-path" class="preview-path">Select a file from Workspace Explorer</div>
+          <pre id="preview-code" class="code-box"><code>// Click any file on the left to inspect its source code.</code></pre>
+        </div>
+
+        <div id="inspector-terminal" class="inspector-body">
+          <div id="term-output" class="term-output">Omni Agent Sandboxed Terminal ready.\n</div>
+          <form id="term-form" class="term-composer">
+            <span class="term-prompt">$</span>
+            <input id="term-input" type="text" placeholder="Enter command (e.g. git status, cargo test)..." />
+            <button type="submit" class="btn-primary">Run</button>
+          </form>
+        </div>
+
+        <div id="inspector-artifacts" class="inspector-body">
+          <div class="preview-path">Session Artifacts & Identity Files</div>
+          <div id="artifacts-list" class="artifacts-list">No artifacts generated in this session yet.</div>
+        </div>
+      </section>
+    </main>
+
+    <!-- VIEW 2: Parallel Swarm Manager -->
+    <main id="view-swarm" class="view single-page">
+      <div class="page-wrap">
+        <h2>Parallel Swarm Orchestrator</h2>
+        <p class="subtitle">Fan out subtasks across parallel Rust worker sessions (optionally isolated in dedicated Git worktree branches).</p>
+
+        <form id="swarm-form" class="card stack">
+          <label>
+            <span>Shared Swarm Goal</span>
+            <input id="swarm-goal" type="text" placeholder="e.g. Audit security and test coverage across crates" required />
+          </label>
+          <label>
+            <span>Subtasks (one per line)</span>
+            <textarea id="swarm-tasks" rows="4" placeholder="Review agent-llm error handling&#10;Review agent-tools path safety&#10;Check README accuracy" required></textarea>
+          </label>
+          <label class="checkbox-row">
+            <input id="swarm-worktrees" type="checkbox" />
+            <span>Isolate each worker in its own Git worktree branch (omp.sh / Antigravity style)</span>
+          </label>
+          <div>
+            <button type="submit" id="btn-launch-swarm" class="btn-primary">Launch Swarm Workers</button>
+          </div>
+        </form>
+
+        <div id="swarm-results" class="swarm-grid"></div>
+      </div>
+    </main>
+
+    <!-- VIEW 3: Endpoints & Model Roles -->
+    <main id="view-endpoints" class="view single-page">
+      <div class="page-wrap">
+        <h2>LLM Endpoints & Model Roles</h2>
+        <p class="subtitle">Configure local routers (9Router, Bansos Router, Ollama, LM Studio) or any OpenAI-compatible API. Changes are persisted to <code>~/.omni-agent/config.toml</code>.</p>
+
+        <div class="two-col">
+          <form id="endpoint-form" class="card stack">
+            <h3>Add / Update Endpoint</h3>
+            <input id="ep-name" type="text" placeholder="Provider Name (e.g. local_9router, local_bansos, ollama)" required />
+            <input id="ep-url" type="text" placeholder="Base URL (e.g. http://127.0.0.1:20128/v1)" required />
+            <input id="ep-key" type="text" placeholder="API Key (default: local)" value="local" />
+            <label class="checkbox-row">
+              <input id="ep-native" type="checkbox" checked />
+              <span>Supports Native OpenAI Tool Calling</span>
+            </label>
+            <button type="submit" class="btn-primary">Save Endpoint</button>
+            <div id="ep-feedback" class="feedback"></div>
+          </form>
+
+          <form id="role-form" class="card stack">
+            <h3>Update Role Failover Chain</h3>
+            <select id="role-name">
+              <option value="coding">coding</option>
+              <option value="reasoning">reasoning</option>
+              <option value="fast">fast</option>
+              <option value="vision">vision</option>
+              <option value="long_ctx">long_ctx</option>
+            </select>
+            <input id="role-candidates" type="text" placeholder="local_9router/Super_Fast_Coding,local_bansos/codestral-latest" required />
+            <button type="submit" class="btn-primary">Save Role Chain</button>
+            <div id="role-feedback" class="feedback"></div>
+          </form>
+        </div>
+
+        <div class="card">
+          <h3>Active Providers & Role Routing</h3>
+          <div id="endpoints-list" class="endpoints-list">Loading...</div>
+        </div>
+      </div>
+    </main>
+
+    <!-- VIEW 4: Local-First Memory & Skills -->
+    <main id="view-memory" class="view single-page">
+      <div class="page-wrap">
+        <h2>Local-First Identity, Memory & Learned Skills</h2>
+        <p class="subtitle">Transparent Markdown state under <code>~/.omni-agent/</code> (OpenClaw + Hermes architecture).</p>
+        <div id="memory-grid" class="memory-grid">Loading memory files...</div>
+      </div>
+    </main>
+
+    <!-- VIEW 5: Omnichannel Hub & Scheduler -->
+    <main id="view-channels" class="view single-page">
+      <div class="page-wrap">
+        <h2>Omnichannel Gateway & Autonomous Scheduler</h2>
+        <p class="subtitle">Connect Telegram, WhatsApp bridges, Discord, or n8n workflows directly to your local daemon.</p>
+
+        <div class="two-col">
+          <div class="card stack">
+            <h3>Active Endpoints</h3>
+            <div class="kv"><span>WebSocket Hub</span><code>ws://127.0.0.1:18790/ws</code></div>
+            <div class="kv"><span>WhatsApp / Custom Webhook</span><code>POST http://127.0.0.1:18790/api/webhook/whatsapp</code></div>
+            <div class="kv"><span>Background Dreaming</span><code>POST http://127.0.0.1:18790/api/dream</code></div>
+          </div>
+
+          <form id="job-form" class="card stack">
+            <h3>Add Scheduled Job</h3>
+            <input id="job-name" type="text" placeholder="Job Name (e.g. morning-audit)" required />
+            <input id="job-interval" type="number" value="3600" min="30" placeholder="Interval (seconds)" required />
+            <input id="job-prompt" type="text" placeholder="Autonomous prompt to run" required />
+            <button type="submit" class="btn-primary">Register Job</button>
+            <div id="job-feedback" class="feedback"></div>
+          </form>
+        </div>
+
+        <div class="card">
+          <h3>Scheduled Jobs</h3>
+          <div id="jobs-list" class="endpoints-list">Loading jobs...</div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

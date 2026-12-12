@@ -1,0 +1,14 @@
+[package]
+name = "agent-scheduler"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+agent-memory = { path = "../agent-memory" }
+agent-proto = { path = "../agent-proto" }
+anyhow.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true

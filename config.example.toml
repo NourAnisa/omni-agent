@@ -1,0 +1,54 @@
+# Omni Agent Configuration (Local-First)
+# Copy to ~/.omni-agent/config.toml or pass via --config <path>
+# You can also manage endpoints directly via CLI:
+#   omni provider add my_endpoint --url http://127.0.0.1:8080/v1 --api-key local
+
+[daemon]
+host = "127.0.0.1"
+port = 18790
+default_sandbox = "local"
+
+[providers.local_9router]
+base_url = "http://127.0.0.1:20128/v1"
+api_key = "local"
+timeout_secs = 90
+native_tools = true
+
+[providers.local_bansos]
+base_url = "http://127.0.0.1:3000/v1"
+api_key = "bansos"
+timeout_secs = 90
+native_tools = false
+
+# Optional: add Ollama, LM Studio, OpenRouter, or any OpenAI-compatible server:
+# [providers.ollama]
+# base_url = "http://127.0.0.1:11434/v1"
+# api_key = "ollama"
+# timeout_secs = 120
+# native_tools = true
+
+[roles]
+coding = ["local_9router/Super_Fast_Coding", "local_bansos/codestral-latest"]
+reasoning = ["local_9router/Claude_ProReasoning", "local_bansos/deepseek-v4.1-flash-free"]
+fast = ["local_9router/gh/gpt-4o-mini", "local_bansos/fast"]
+vision = ["local_9router/Super_Fast_Coding", "local_9router/gh/gpt-4o"]
+long_ctx = ["local_9router/ag/gemini-3.8-flash-high", "local_bansos/mistral-Nemo-Instruct-2407"]
+
+[security]
+require_approval_for = ["shell_destructive", "git_push"]
+auto_git_checkpoint = true
+mask_secrets_in_logs = true
+
+[memory]
+max_context_chars = 160000
+protect_recent_messages = 6
+
+[channels.telegram]
+enabled = false
+bot_token = ""
+allowed_chat_ids = []
+
+[scheduler]
+heartbeat_secs = 300
+dreaming_enabled = true
+jobs = []

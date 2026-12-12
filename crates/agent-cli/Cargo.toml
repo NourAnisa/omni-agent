@@ -1,0 +1,17 @@
+[package]
+name = "agent-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "omni"
+path = "src/main.rs"
+
+[dependencies]
+agent-core = { path = "../agent-core" }
+agent-proto = { path = "../agent-proto" }
+agent-sandbox = { path = "../agent-sandbox" }
+anyhow.workspace = true
+clap.workspace = true
+tokio.workspace = true
+tracing-subscriber.workspace = true

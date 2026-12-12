@@ -1,0 +1,15 @@
+services:
+  omni-agent-web:
+    build: .
+    container_name: omni-agent-web
+    restart: unless-stopped
+    ports:
+      - "18790:18790"
+    volumes:
+      - ./workspace:/workspace
+      - omni-agent-data:/root/.omni-agent
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  omni-agent-data:

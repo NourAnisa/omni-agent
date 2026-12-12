@@ -1,0 +1,776 @@
+use agent_core::swarm::SwarmOrchestrator;
+use agent_core::AgentSession;
+use agent_gateway::{spawn_telegram_poller, InboundMessage, OutboundReply};
+use agent_proto::{AgentConfig, ModelRole, ProviderConfig, ScheduledJobConfig};
+use agent_sandbox::{LocalWorkspace, WorkspaceSandbox};
+use agent_scheduler::SchedulerEngine;
+use anyhow::Result;
+use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::{Html, IntoResponse};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::Mutex;
+use tower_http::cors::{Any, CorsLayer};
+use tracing::info;
+
+const INDEX_HTML: &str = include_str!("../../../ui/index.html");
+const STYLES_CSS: &str = include_str!("../../../ui/styles.css");
+const APP_JS: &str = include_str!("../../../ui/app.js");
+const MANIFEST_JSON: &str = include_str!("../../../ui/manifest.webmanifest");
+const SW_JS: &str = include_str!("../../../ui/sw.js");
+const LOGO_PNG: &[u8] = include_bytes!("../../../assets/logo.png");
+
+struct AppState {
+    config_path: PathBuf,
+    workspace_dir: PathBuf,
+    config: Mutex<AgentConfig>,
+    session: Arc<Mutex<AgentSession>>,
+    scheduler: Arc<SchedulerEngine>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PageContext {
+    url: Option<String>,
+    title: Option<String>,
+    selection: Option<String>,
+    text: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ChatRequest {
+    prompt: String,
+    role: Option<String>,
+    page_context: Option<PageContext>,
+}
+
+#[derive(Debug, Serialize)]
+struct ChatResponse {
+    session_id: String,
+    provider: String,
+    model: String,
+    role: String,
+    tool_steps: usize,
+    reply: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct WebhookPayload {
+    sender_id: String,
+    sender_name: Option<String>,
+    text: String,
+    role: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UpsertProviderRequest {
+    name: String,
+    base_url: String,
+    api_key: String,
+    #[serde(default = "default_timeout")]
+    timeout_secs: u64,
+    #[serde(default = "default_true")]
+    native_tools: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateRoleRequest {
+    role: String,
+    candidates: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FileQuery {
+    path: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ExecRequest {
+    command: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct SwarmRequest {
+    goal: String,
+    tasks: Vec<String>,
+    #[serde(default)]
+    worktrees: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateMemoryRequest {
+    file: String,
+    content: String,
+}
+
+fn default_timeout() -> u64 {
+    90
+}
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Serialize)]
+struct HealthResponse {
+    status: &'static str,
+    version: &'static str,
+    role: String,
+    workspace_dir: String,
+    config_path: String,
+    providers: Vec<String>,
+    telegram_enabled: bool,
+}
+
+pub fn parse_role(s: &str) -> ModelRole {
+    match s.to_ascii_lowercase().as_str() {
+        "reasoning" | "plan" => ModelRole::Reasoning,
+        "fast" | "chat" => ModelRole::Fast,
+        "vision" | "browser" => ModelRole::Vision,
+        "long_ctx" | "long" | "dreaming" => ModelRole::LongCtx,
+        _ => ModelRole::Coding,
+    }
+}
+
+async fn ui_index() -> Html<&'static str> {
+    Html(INDEX_HTML)
+}
+
+async fn ui_css() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        STYLES_CSS,
+    )
+}
+
+async fn ui_js() -> impl IntoResponse {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        APP_JS,
+    )
+}
+
+async fn ui_logo() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "image/png")], LOGO_PNG)
+}
+
+async fn ui_manifest() -> impl IntoResponse {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/manifest+json; charset=utf-8",
+        )],
+        MANIFEST_JSON,
+    )
+}
+
+async fn ui_sw() -> impl IntoResponse {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        SW_JS,
+    )
+}
+
+async fn health_handler(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
+    let cfg = state.config.lock().await;
+    let sess = state.session.lock().await;
+    let mut providers: Vec<String> = cfg.providers.keys().cloned().collect();
+    providers.sort();
+
+    Json(HealthResponse {
+        status: "ok",
+        version: env!("CARGO_PKG_VERSION"),
+        role: sess.role.to_string(),
+        workspace_dir: state.workspace_dir.display().to_string(),
+        config_path: state.config_path.display().to_string(),
+        providers,
+        telegram_enabled: cfg.channels.telegram.enabled,
+    })
+}
+
+async fn list_providers_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let cfg = state.config.lock().await;
+    Json(serde_json::json!({
+        "providers": cfg.providers,
+        "roles": cfg.roles,
+    }))
+}
+
+async fn upsert_provider_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpsertProviderRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let mut cfg = state.config.lock().await;
+    cfg.upsert_provider(
+        req.name.clone(),
+        ProviderConfig {
+            base_url: req.base_url.clone(),
+            api_key: req.api_key,
+            timeout_secs: req.timeout_secs,
+            native_tools: req.native_tools,
+        },
+    );
+    cfg.save(&state.config_path)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let current_role = { state.session.lock().await.role };
+    let fresh = AgentSession::new(cfg.clone(), state.workspace_dir.clone(), None, current_role)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    *state.session.lock().await = fresh;
+
+    Ok(Json(serde_json::json!({
+        "saved": true,
+        "name": req.name,
+        "base_url": req.base_url,
+    })))
+}
+
+async fn update_role_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpdateRoleRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let role = parse_role(&req.role);
+    let mut cfg = state.config.lock().await;
+    cfg.set_role_candidates(role, req.candidates.clone());
+    cfg.save(&state.config_path)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let current_role = { state.session.lock().await.role };
+    let fresh = AgentSession::new(cfg.clone(), state.workspace_dir.clone(), None, current_role)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    *state.session.lock().await = fresh;
+
+    Ok(Json(serde_json::json!({
+        "updated": true,
+        "role": role.to_string(),
+        "candidates": req.candidates,
+    })))
+}
+
+async fn list_files_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let mut files = Vec::new();
+    collect_files(&state.workspace_dir, &state.workspace_dir, &mut files, 150);
+    Json(serde_json::json!({ "files": files }))
+}
+
+fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>, limit: usize) {
+    if out.len() >= limit {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+
+    for p in paths {
+        if out.len() >= limit {
+            break;
+        }
+        let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if name.starts_with('.')
+            || matches!(
+                name,
+                "target" | "node_modules" | "dist" | "build" | "__pycache__" | "vendor"
+            )
+        {
+            continue;
+        }
+        if p.is_dir() {
+            collect_files(root, &p, out, limit);
+        } else if let Ok(rel) = p.strip_prefix(root) {
+            out.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+}
+
+async fn read_file_handler(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<FileQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let candidate = state.workspace_dir.join(&q.path);
+    let canon_root = fs::canonicalize(&state.workspace_dir)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let canon_file = fs::canonicalize(&candidate)
+        .map_err(|_| (StatusCode::NOT_FOUND, "File not found".into()))?;
+    if !canon_file.starts_with(&canon_root) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Access outside workspace denied".into(),
+        ));
+    }
+    let raw = fs::read_to_string(&canon_file).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("Cannot read text file: {e}"),
+        )
+    })?;
+    let clipped: String = raw.chars().take(40_000).collect();
+    Ok(Json(
+        serde_json::json!({ "path": q.path, "content": clipped }),
+    ))
+}
+
+async fn exec_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ExecRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let ws = LocalWorkspace::new(state.workspace_dir.clone());
+    let out = ws
+        .exec(&req.command)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(serde_json::json!({
+        "exit_code": out.exit_code,
+        "stdout": out.stdout,
+        "stderr": out.stderr,
+    })))
+}
+
+async fn swarm_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<SwarmRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let cfg = state.config.lock().await.clone();
+    let orchestrator = SwarmOrchestrator::new(cfg, state.workspace_dir.clone(), None);
+    let reports = orchestrator
+        .run_parallel(&req.goal, req.tasks, req.worktrees)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let json_reports: Vec<serde_json::Value> = reports
+        .into_iter()
+        .map(|r| {
+            serde_json::json!({
+                "worker_id": r.worker_id,
+                "task": r.task,
+                "branch": r.branch,
+                "provider": r.provider,
+                "model": r.model,
+                "reply": r.reply,
+                "tool_steps": r.tool_steps,
+                "error": r.error,
+            })
+        })
+        .collect();
+
+    Ok(Json(serde_json::json!({ "reports": json_reports })))
+}
+
+async fn memory_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let sess = state.session.lock().await;
+    let root = sess.memory().root().join("identity");
+    let soul = fs::read_to_string(root.join("SOUL.md")).unwrap_or_default();
+    let user = fs::read_to_string(root.join("USER.md")).unwrap_or_default();
+    let memory = fs::read_to_string(root.join("MEMORY.md")).unwrap_or_default();
+    Json(serde_json::json!({
+        "soul": soul,
+        "user": user,
+        "memory": memory,
+    }))
+}
+
+async fn update_memory_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpdateMemoryRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let filename = match req.file.as_str() {
+        "SOUL.md" | "USER.md" | "MEMORY.md" => req.file.as_str(),
+        _ => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Only SOUL.md, USER.md, or MEMORY.md can be edited".into(),
+            ))
+        }
+    };
+    let sess = state.session.lock().await;
+    let path = sess.memory().root().join("identity").join(filename);
+    fs::write(&path, &req.content)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "saved": true, "file": filename })))
+}
+
+async fn artifacts_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let sess = state.session.lock().await;
+    let dir = sess
+        .memory()
+        .root()
+        .join("sessions")
+        .join(&sess.session_id)
+        .join("artifacts");
+    let mut items = Vec::new();
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                let content = fs::read_to_string(&p).unwrap_or_default();
+                items.push(serde_json::json!({ "name": name, "content": content }));
+            }
+        }
+    }
+    Json(serde_json::json!({
+        "session_id": sess.session_id,
+        "artifacts": items,
+    }))
+}
+
+async fn chat_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ChatRequest>,
+) -> Result<Json<ChatResponse>, (StatusCode, String)> {
+    let mut sess = state.session.lock().await;
+    if let Some(role_str) = req.role.as_deref() {
+        sess.set_role(parse_role(role_str));
+    }
+
+    let full_prompt = if let Some(ctx) = req.page_context {
+        let mut block = String::from("[Browser Active Tab Context]\n");
+        if let Some(title) = ctx.title {
+            block.push_str(&format!("Title: {title}\n"));
+        }
+        if let Some(url) = ctx.url {
+            block.push_str(&format!("URL: {url}\n"));
+        }
+        if let Some(sel) = ctx.selection {
+            if !sel.trim().is_empty() {
+                block.push_str(&format!("Selected Text:\n{sel}\n"));
+            }
+        }
+        if let Some(text) = ctx.text {
+            if !text.trim().is_empty() {
+                let snippet: String = text.chars().take(6000).collect();
+                block.push_str(&format!("Page Content Excerpt:\n{snippet}\n"));
+            }
+        }
+        format!("{block}\n[User Request]\n{}", req.prompt)
+    } else {
+        req.prompt
+    };
+
+    let turn = sess
+        .send_user_message(full_prompt)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+
+    Ok(Json(ChatResponse {
+        session_id: sess.session_id.clone(),
+        provider: turn.provider,
+        model: turn.model,
+        role: sess.role.to_string(),
+        tool_steps: turn.tool_steps,
+        reply: turn.reply,
+    }))
+}
+
+async fn webhook_handler(
+    State(state): State<Arc<AppState>>,
+    AxumPath(channel): AxumPath<String>,
+    Json(payload): Json<WebhookPayload>,
+) -> Result<Json<OutboundReply>, (StatusCode, String)> {
+    let inbound = InboundMessage {
+        channel: channel.clone(),
+        sender_id: payload.sender_id.clone(),
+        sender_name: payload.sender_name,
+        text: payload.text,
+    };
+
+    let mut sess = state.session.lock().await;
+    if let Some(r) = payload.role.as_deref() {
+        sess.set_role(parse_role(r));
+    }
+
+    let turn = sess
+        .send_user_message(inbound.format_for_agent())
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+
+    Ok(Json(OutboundReply {
+        channel,
+        recipient_id: payload.sender_id,
+        provider: turn.provider,
+        model: turn.model,
+        text: turn.reply,
+    }))
+}
+
+async fn list_jobs_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let jobs = state.scheduler.list_jobs().await;
+    Json(serde_json::json!({ "jobs": jobs }))
+}
+
+async fn add_job_handler(
+    State(state): State<Arc<AppState>>,
+    Json(job): Json<ScheduledJobConfig>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let name = job.name.clone();
+    state.scheduler.add_job(job.clone()).await;
+    let mut cfg = state.config.lock().await;
+    cfg.scheduler.jobs.push(job);
+    cfg.save(&state.config_path)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "added": true, "name": name })))
+}
+
+async fn dream_handler(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let sess = state.session.lock().await;
+    let report = SchedulerEngine::run_dreaming_sweep(sess.memory())
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!(report)))
+}
+
+async fn ws_handler(ws: WebSocketUpgrade, State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_ws_connection(socket, state))
+}
+
+async fn handle_ws_connection(mut socket: WebSocket, state: Arc<AppState>) {
+    let _ = socket
+        .send(WsMessage::Text(
+            serde_json::json!({ "event": "connected", "daemon": "omni-server" }).to_string(),
+        ))
+        .await;
+
+    while let Some(Ok(msg)) = socket.recv().await {
+        if let WsMessage::Text(text) = msg {
+            let parsed: Result<ChatRequest, _> = serde_json::from_str(&text);
+            let prompt = match parsed {
+                Ok(req) => {
+                    if let Some(r) = req.role.as_deref() {
+                        state.session.lock().await.set_role(parse_role(r));
+                    }
+                    req.prompt
+                }
+                Err(_) => text,
+            };
+
+            let reply_json = {
+                let mut sess = state.session.lock().await;
+                match sess.send_user_message(prompt).await {
+                    Ok(turn) => serde_json::json!({
+                        "event": "reply",
+                        "provider": turn.provider,
+                        "model": turn.model,
+                        "tool_steps": turn.tool_steps,
+                        "reply": turn.reply
+                    }),
+                    Err(err) => serde_json::json!({
+                        "event": "error",
+                        "error": err.to_string()
+                    }),
+                }
+            };
+
+            if socket
+                .send(WsMessage::Text(reply_json.to_string()))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    }
+}
+
+pub async fn build_router(
+    config: AgentConfig,
+    config_path: PathBuf,
+    workspace_dir: PathBuf,
+    memory_root: Option<PathBuf>,
+) -> Result<Router> {
+    let mut session_obj = AgentSession::new(
+        config.clone(),
+        workspace_dir.clone(),
+        memory_root,
+        ModelRole::Coding,
+    )?;
+    let mcp_count = session_obj.connect_mcp_servers(&config).await;
+    if mcp_count > 0 {
+        info!(tools = mcp_count, "registered external MCP tools");
+    }
+
+    let session = Arc::new(Mutex::new(session_obj));
+    let scheduler = Arc::new(SchedulerEngine::new(config.scheduler.jobs.clone()));
+
+    let _tg_handle = spawn_telegram_poller(config.channels.telegram.clone(), session.clone());
+
+    let state = Arc::new(AppState {
+        config_path,
+        workspace_dir,
+        config: Mutex::new(config),
+        session,
+        scheduler,
+    });
+
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    let app = Router::new()
+        .route("/", get(ui_index))
+        .route("/styles.css", get(ui_css))
+        .route("/app.js", get(ui_js))
+        .route("/manifest.webmanifest", get(ui_manifest))
+        .route("/sw.js", get(ui_sw))
+        .route("/logo.png", get(ui_logo))
+        .route("/health", get(health_handler))
+        .route(
+            "/api/providers",
+            get(list_providers_handler).post(upsert_provider_handler),
+        )
+        .route("/api/roles", post(update_role_handler))
+        .route("/api/files", get(list_files_handler))
+        .route("/api/file", get(read_file_handler))
+        .route("/api/exec", post(exec_handler))
+        .route("/api/swarm", post(swarm_handler))
+        .route(
+            "/api/memory",
+            get(memory_handler).post(update_memory_handler),
+        )
+        .route("/api/artifacts", get(artifacts_handler))
+        .route("/api/chat", post(chat_handler))
+        .route("/api/webhook/:channel", post(webhook_handler))
+        .route("/api/jobs", get(list_jobs_handler).post(add_job_handler))
+        .route("/api/dream", post(dream_handler))
+        .route("/ws", get(ws_handler))
+        .layer(cors)
+        .with_state(state);
+
+    Ok(app)
+}
+
+pub async fn run_server(
+    config: AgentConfig,
+    config_path: PathBuf,
+    workspace_dir: PathBuf,
+    host: &str,
+    port: u16,
+) -> Result<()> {
+    let app = build_router(config, config_path, workspace_dir, None).await?;
+
+    let ip: std::net::IpAddr = host
+        .parse()
+        .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)));
+    let addr = SocketAddr::from((ip, port));
+    info!("Omni Agent Desktop & Web PWA listening on http://{addr}");
+    println!("Omni Agent Web / PWA UI: http://{addr}/");
+    if ip.is_unspecified() {
+        println!(
+            "LAN / Mobile PWA mode active! Open http://<your-laptop-ip>:{port}/ on Android or iPhone."
+        );
+    }
+
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn e2e_http_endpoints_and_pwa_routes_work() {
+        let tmp_root = std::env::temp_dir().join(format!("omni_srv_test_{}", Uuid::new_v4()));
+        fs::create_dir_all(&tmp_root).unwrap();
+        let cfg_path = tmp_root.join("config.toml");
+        let mem_root = tmp_root.join("memory");
+        let cfg = AgentConfig::default();
+        cfg.save(&cfg_path).unwrap();
+
+        let app = build_router(cfg, cfg_path, tmp_root.clone(), Some(mem_root))
+            .await
+            .unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // 1. Desktop / Mobile UI + PWA manifest
+        let html = client
+            .get(&base)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(html.contains("Omni Agent Desktop"));
+
+        let manifest = client
+            .get(format!("{base}/manifest.webmanifest"))
+            .send()
+            .await
+            .unwrap();
+        assert!(manifest.status().is_success());
+
+        // 2. Health & Providers
+        let health: serde_json::Value = client
+            .get(format!("{base}/health"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(health["status"], "ok");
+
+        // 3. Memory read & write roundtrip
+        let save_res = client
+            .post(format!("{base}/api/memory"))
+            .json(&serde_json::json!({
+                "file": "MEMORY.md",
+                "content": "# MEMORY.md\n- Verified via e2e test\n"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert!(save_res.status().is_success());
+
+        let mem: serde_json::Value = client
+            .get(format!("{base}/api/memory"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(mem["memory"]
+            .as_str()
+            .unwrap()
+            .contains("Verified via e2e test"));
+
+        // 4. Artifacts endpoint
+        let arts: serde_json::Value = client
+            .get(format!("{base}/api/artifacts"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(arts["artifacts"].is_array());
+
+        server_task.abort();
+        let _ = fs::remove_dir_all(tmp_root);
+    }
+}
