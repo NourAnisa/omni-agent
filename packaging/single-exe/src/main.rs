@@ -7,7 +7,7 @@ use std::process::Command;
 
 const DESKTOP_EXE: &[u8] = include_bytes!("../../../bin/omni-desktop.exe");
 const WEBVIEW2_DLL: &[u8] = include_bytes!("../../../bin/WebView2Loader.dll");
-const VERSION_TAG: &str = "v1.0.0";
+const VERSION_TAG: &str = "v1.0.1";
 
 fn main() {
     let base_dir = env::var_os("LOCALAPPDATA")

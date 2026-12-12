@@ -121,6 +121,41 @@ fn open_unix_window(url: &str) {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn try_autostart_local_bansos(workspace_dir: &std::path::Path) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    // Already running on port 17070? Nothing to do.
+    if std::net::TcpStream::connect(("127.0.0.1", 17070)).is_ok() {
+        return;
+    }
+
+    // 1. Check sibling ../bansos-router-main/dist/cli/index.js
+    let candidates = [
+        workspace_dir.join("bansos-router-main/dist/cli/index.js"),
+        workspace_dir
+            .parent()
+            .map(|p| p.join("bansos-router-main/dist/cli/index.js"))
+            .unwrap_or_default(),
+    ];
+    for script in candidates {
+        if script.exists() {
+            let _ = std::process::Command::new("node")
+                .args([script.to_str().unwrap_or_default(), "daemon"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+            return;
+        }
+    }
+
+    // 2. Otherwise try global `bansos daemon` if installed on PATH
+    let _ = std::process::Command::new("bansos")
+        .arg("daemon")
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -134,6 +169,9 @@ fn main() -> Result<()> {
     let workspace_dir = args
         .workspace
         .unwrap_or(std::env::current_dir().context("failed to get cwd")?);
+
+    #[cfg(target_os = "windows")]
+    try_autostart_local_bansos(&workspace_dir);
     let port = args.port.unwrap_or(config.daemon.port);
     let host = if args.lan {
         "0.0.0.0".to_string()

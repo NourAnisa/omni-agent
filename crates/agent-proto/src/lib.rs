@@ -356,6 +356,15 @@ impl Default for AgentConfig {
                 native_tools: false,
             },
         );
+        providers.insert(
+            "free_llm7".to_string(),
+            ProviderConfig {
+                base_url: "https://api.llm7.io/v1".to_string(),
+                api_key: "unused".to_string(),
+                timeout_secs: 90,
+                native_tools: false,
+            },
+        );
 
         Self {
             daemon: DaemonConfig::default(),
@@ -363,23 +372,28 @@ impl Default for AgentConfig {
             roles: RoleRoutingConfig {
                 coding: vec![
                     "local_9router/Super_Fast_Coding".into(),
-                    "local_bansos/codestral-latest".into(),
+                    "local_bansos/deepseek-v4.1-flash-free".into(),
+                    "free_llm7/default".into(),
                 ],
                 reasoning: vec![
                     "local_9router/Claude_ProReasoning".into(),
                     "local_bansos/deepseek-v4.1-flash-free".into(),
+                    "free_llm7/default".into(),
                 ],
                 fast: vec![
                     "local_9router/gh/gpt-4o-mini".into(),
-                    "local_bansos/fast".into(),
+                    "local_bansos/hy4-flash-free".into(),
+                    "free_llm7/fast".into(),
                 ],
                 vision: vec![
                     "local_9router/Super_Fast_Coding".into(),
-                    "local_9router/gh/gpt-4o".into(),
+                    "local_bansos/nemotron-3.5-super-vl-free".into(),
+                    "free_llm7/default".into(),
                 ],
                 long_ctx: vec![
                     "local_9router/ag/gemini-3.8-flash-high".into(),
-                    "local_bansos/mistral-Nemo-Instruct-2407".into(),
+                    "local_bansos/deepseek-v4.1-flash-free".into(),
+                    "free_llm7/default".into(),
                 ],
             },
             mcp_servers: HashMap::new(),

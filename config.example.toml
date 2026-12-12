@@ -20,6 +20,13 @@ api_key = "bansos"
 timeout_secs = 90
 native_tools = false
 
+# Built-in keyless free fallback so first-time users can chat immediately without setup
+[providers.free_llm7]
+base_url = "https://api.llm7.io/v1"
+api_key = "unused"
+timeout_secs = 90
+native_tools = false
+
 # Optional: add Ollama, LM Studio, OpenRouter, or any OpenAI-compatible server:
 # [providers.ollama]
 # base_url = "http://127.0.0.1:11434/v1"
