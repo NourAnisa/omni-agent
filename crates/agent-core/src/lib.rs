@@ -35,6 +35,7 @@ pub struct AgentSession {
     pub session_id: String,
     pub role: ModelRole,
     pub model_override: Option<String>,
+    pub safe_mode: bool,
     pub max_steps: usize,
     router: ModelRouter,
     tools: ToolRegistry,
@@ -96,6 +97,7 @@ impl AgentSession {
             session_id,
             role: initial_role,
             model_override: None,
+            safe_mode: false,
             max_steps: 12,
             router,
             tools,
@@ -106,6 +108,10 @@ impl AgentSession {
 
     pub fn set_role(&mut self, role: ModelRole) {
         self.role = role;
+    }
+
+    pub fn set_safe_mode(&mut self, safe: bool) {
+        self.safe_mode = safe;
     }
 
     pub fn set_model_override(&mut self, model: Option<String>) {
@@ -220,15 +226,24 @@ impl AgentSession {
             tool_steps += 1;
             for call in resp.tool_calls {
                 info!(step = step + 1, tool = %call.name, "executing tool");
-                let output = match self
-                    .tools
-                    .execute(&self.ctx, &call.name, call.arguments.clone())
-                    .await
-                {
-                    Ok(out) => out,
-                    Err(err) => {
-                        warn!(tool = %call.name, error = %err, "tool execution error");
-                        format!("ERROR: {err}")
+                let is_mutating =
+                    matches!(call.name.as_str(), "run_shell" | "write_file" | "edit_file");
+                let output = if self.safe_mode && is_mutating {
+                    format!(
+                        "SAFE_MODE_BLOCKED: Tool '{}' requires ⚡ Turbo mode. Explain the proposed change to the user and ask them to switch to ⚡ Turbo mode if they want you to execute it.",
+                        call.name
+                    )
+                } else {
+                    match self
+                        .tools
+                        .execute(&self.ctx, &call.name, call.arguments.clone())
+                        .await
+                    {
+                        Ok(out) => out,
+                        Err(err) => {
+                            warn!(tool = %call.name, error = %err, "tool execution error");
+                            format!("ERROR: {err}")
+                        }
                     }
                 };
                 tool_trace.push(ToolTraceEntry {

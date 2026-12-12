@@ -67,6 +67,8 @@ struct ChatRequest {
     prompt: String,
     role: Option<String>,
     model: Option<String>,
+    #[serde(default)]
+    safe_mode: bool,
     page_context: Option<PageContext>,
     #[serde(default)]
     attachments: Vec<AttachmentPayload>,
@@ -159,6 +161,19 @@ struct AddMcpRequest {
 #[derive(Debug, Deserialize)]
 struct RenameSessionRequest {
     title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SavedPrompt {
+    id: String,
+    title: String,
+    prompt: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct AddPromptRequest {
+    title: String,
+    prompt: String,
 }
 
 fn default_timeout() -> u64 {
@@ -886,6 +901,84 @@ async fn add_mcp_handler(
     Ok(Json(serde_json::json!({ "saved": true, "name": req.name })))
 }
 
+fn default_favorite_prompts() -> Vec<SavedPrompt> {
+    vec![
+        SavedPrompt {
+            id: "p1".into(),
+            title: "✍️ Perbaiki Tata Bahasa".into(),
+            prompt: "Perbaiki ejaan, tata bahasa, dan gaya bahasa teks berikut agar lebih rapi dan profesional:\n\n".into(),
+        },
+        SavedPrompt {
+            id: "p2".into(),
+            title: "📄 Ringkas Dokumen".into(),
+            prompt: "Ringkas teks berikut menjadi 5 poin utama yang singkat dan mudah dipahami:\n\n".into(),
+        },
+        SavedPrompt {
+            id: "p3".into(),
+            title: "🛍️ Caption Promosi".into(),
+            prompt: "Buatkan 3 pilihan caption promosi yang menarik dan ramah untuk produk berikut:\n\n".into(),
+        },
+        SavedPrompt {
+            id: "p4".into(),
+            title: "🔍 Review Kode".into(),
+            prompt: "Periksa proyek ini, cari potensi bug atau celah keamanan, lalu berikan saran perbaikannya.".into(),
+        },
+    ]
+}
+
+fn load_prompts_file(root: &Path) -> Vec<SavedPrompt> {
+    let path = root.join("prompts.json");
+    if let Ok(raw) = fs::read_to_string(&path) {
+        if let Ok(list) = serde_json::from_str::<Vec<SavedPrompt>>(&raw) {
+            return list;
+        }
+    }
+    let defaults = default_favorite_prompts();
+    if let Ok(json) = serde_json::to_string_pretty(&defaults) {
+        let _ = fs::write(&path, json);
+    }
+    defaults
+}
+
+async fn list_prompts_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let root = state.session.lock().await.memory().root().to_path_buf();
+    let prompts = load_prompts_file(&root);
+    Json(serde_json::json!({ "prompts": prompts }))
+}
+
+async fn add_prompt_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<AddPromptRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let root = state.session.lock().await.memory().root().to_path_buf();
+    let mut prompts = load_prompts_file(&root);
+    let item = SavedPrompt {
+        id: format!("p_{}", &Uuid::new_v4().to_string()[..8]),
+        title: req.title.trim().chars().take(48).collect(),
+        prompt: req.prompt.trim().to_string(),
+    };
+    prompts.insert(0, item.clone());
+    let json = serde_json::to_string_pretty(&prompts)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    fs::write(root.join("prompts.json"), json)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "saved": true, "prompt": item })))
+}
+
+async fn delete_prompt_handler(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let root = state.session.lock().await.memory().root().to_path_buf();
+    let mut prompts = load_prompts_file(&root);
+    prompts.retain(|p| p.id != id);
+    let json = serde_json::to_string_pretty(&prompts)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    fs::write(root.join("prompts.json"), json)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "deleted": true, "id": id })))
+}
+
 async fn pair_node_handler(
     State(state): State<Arc<AppState>>,
     Json(req): Json<PairNodeRequest>,
@@ -910,6 +1003,7 @@ async fn chat_handler(
         sess.set_role(parse_role(role_str));
     }
     sess.set_model_override(req.model);
+    sess.set_safe_mode(req.safe_mode);
 
     let mut full_prompt = if let Some(ctx) = req.page_context {
         let mut block = String::from("[Browser Active Tab Context]\n");
@@ -1048,6 +1142,7 @@ async fn handle_ws_connection(mut socket: WebSocket, state: Arc<AppState>) {
                         sess.set_role(parse_role(r));
                     }
                     sess.set_model_override(req.model);
+                    sess.set_safe_mode(req.safe_mode);
                     let mut p = req.prompt;
                     if !req.attachments.is_empty() {
                         p.push_str("\n\n[Attached Files]");
@@ -1182,6 +1277,11 @@ pub async fn build_router(
             get(list_skills_handler).post(save_skill_handler),
         )
         .route("/api/mcp", get(list_mcp_handler).post(add_mcp_handler))
+        .route(
+            "/api/prompts",
+            get(list_prompts_handler).post(add_prompt_handler),
+        )
+        .route("/api/prompts/:id", delete(delete_prompt_handler))
         .route("/api/chat", post(chat_handler))
         .route("/api/webhook/:channel", post(webhook_handler))
         .route("/api/jobs", get(list_jobs_handler).post(add_job_handler))

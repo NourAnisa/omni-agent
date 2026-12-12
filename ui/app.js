@@ -5,6 +5,7 @@ let speechRecognizer = null;
 let activeAbortController = null;
 let cancelledCurrentTurn = false;
 let currentLang = localStorage.getItem("omniLang") || "id";
+let safeMode = localStorage.getItem("omniSafeMode") === "true";
 let cachedSessions = [];
 let activeSessionIdCache = "";
 
@@ -288,6 +289,93 @@ function bindActions() {
     localStorage.setItem("omniLang", currentLang);
     applyLang(currentLang);
   });
+
+  // Safe / Turbo mode toggle
+  applySafeMode(safeMode);
+  $("btn-safe-toggle").addEventListener("click", () => {
+    safeMode = !safeMode;
+    localStorage.setItem("omniSafeMode", String(safeMode));
+    applySafeMode(safeMode);
+  });
+
+  // Favorite Prompts popup (⭐)
+  $("btn-prompts").addEventListener("click", async () => {
+    const menu = $("prompts-menu");
+    if (!menu.classList.contains("hidden")) {
+      menu.classList.add("hidden");
+      return;
+    }
+    await renderPromptsMenu();
+    menu.classList.remove("hidden");
+  });
+}
+
+function applySafeMode(isSafe) {
+  const btn = $("btn-safe-toggle");
+  if (!btn) return;
+  btn.textContent = isSafe ? "🛡️ Safe" : "⚡ Turbo";
+  btn.classList.toggle("safe", isSafe);
+  btn.classList.toggle("turbo", !isSafe);
+}
+
+async function renderPromptsMenu() {
+  const menu = $("prompts-menu");
+  menu.innerHTML = `<div class="prompt-head"><span>⭐ Prompt Favorit</span><button type="button" id="btn-save-cur-prompt" class="copy-btn">+ Simpan Prompt Saat Ini</button></div>`;
+  try {
+    const res = await fetch("/api/prompts");
+    const data = await res.json();
+    for (const item of data.prompts || []) {
+      const row = document.createElement("div");
+      row.className = "prompt-row";
+      row.innerHTML = `<span>${escapeHtml(item.title)}</span><button type="button" class="sess-act-btn" title="Hapus">🗑️</button>`;
+      row.querySelector("span").addEventListener("click", () => {
+        $("chat-input").value = item.prompt;
+        menu.classList.add("hidden");
+        $("chat-input").focus();
+      });
+      row.querySelector("button").addEventListener("click", async (e) => {
+        e.stopPropagation();
+        await fetch(`/api/prompts/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+        renderPromptsMenu();
+      });
+      menu.appendChild(row);
+    }
+  } catch (_) {}
+
+  const saveBtn = $("btn-save-cur-prompt");
+  if (saveBtn) {
+    saveBtn.addEventListener("click", async () => {
+      const curText = $("chat-input").value.trim() || prompt("Tulis isi prompt yang ingin disimpan:");
+      if (!curText || !curText.trim()) return;
+      const title = prompt("Nama singkat untuk prompt favorit ini:", curText.slice(0, 28));
+      if (!title || !title.trim()) return;
+      await fetch("/api/prompts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: title.trim(), prompt: curText.trim() })
+      });
+      renderPromptsMenu();
+    });
+  }
+}
+
+function speakText(text, btn) {
+  if (!("speechSynthesis" in window)) {
+    alert("Browser ini belum mendukung Text-to-Speech.");
+    return;
+  }
+  if (window.speechSynthesis.speaking) {
+    window.speechSynthesis.cancel();
+    btn.textContent = "🔊 Bacakan";
+    return;
+  }
+  const clean = String(text || "").replace(/```[\s\S]*?```/g, " (blok kode) ").replace(/[*#`]/g, "");
+  const utter = new SpeechSynthesisUtterance(clean.slice(0, 1200));
+  utter.lang = currentLang === "en" ? "en-US" : "id-ID";
+  utter.onstart = () => (btn.textContent = "⏹ Stop Suara");
+  utter.onend = () => (btn.textContent = "🔊 Bacakan");
+  utter.onerror = () => (btn.textContent = "🔊 Bacakan");
+  window.speechSynthesis.speak(utter);
 }
 
 function applyTheme(theme) {
@@ -462,6 +550,20 @@ function appendChat(role, text, meta = "", animate = false) {
           setTimeout(() => (btn.textContent = "Copy"), 1500);
         });
       });
+      if (!el.querySelector(".msg-actions")) {
+        const actions = document.createElement("div");
+        actions.className = "msg-actions";
+        actions.innerHTML = `<button type="button" class="msg-act-btn act-tts">🔊 Bacakan</button><button type="button" class="msg-act-btn act-copy-all">📋 Salin</button>`;
+        const ttsBtn = actions.querySelector(".act-tts");
+        ttsBtn.addEventListener("click", () => speakText(text, ttsBtn));
+        const copyBtn = actions.querySelector(".act-copy-all");
+        copyBtn.addEventListener("click", () => {
+          navigator.clipboard?.writeText(text);
+          copyBtn.textContent = "✓ Tersalin";
+          setTimeout(() => (copyBtn.textContent = "📋 Salin"), 1500);
+        });
+        el.appendChild(actions);
+      }
       $("chat-messages").scrollTop = $("chat-messages").scrollHeight;
     };
 
@@ -966,6 +1068,7 @@ function bindForms() {
       prompt,
       role: roleToUse,
       model: explicitModel,
+      safe_mode: safeMode,
       attachments: attachmentsToSend
     };
 

@@ -115,12 +115,14 @@
             <div class="composer-wrap">
               <form id="chat-form" class="composer-box">
                 <div id="slash-menu" class="slash-menu hidden"></div>
+                <div id="prompts-menu" class="slash-menu hidden"></div>
                 <div id="attachment-bar" class="attachment-bar"></div>
                 <input type="file" id="file-attach-input" multiple hidden />
                 <textarea id="chat-input" rows="2" placeholder="Ask anything... (Enter untuk kirim, seret file/gambar ke sini)"></textarea>
                 <div class="composer-bar">
                   <div class="composer-left">
                     <button type="button" id="btn-attach" class="attach-btn" title="Lampirkan file atau gambar (+)">+</button>
+                    <button type="button" id="btn-prompts" class="attach-btn" title="Prompt Favorit (⭐)">⭐</button>
                     <select id="model-picker" class="model-picker" title="Pilih Endpoint & Model AI secara langsung">
                       <option value="">✦ Auto (Sesuai Role)</option>
                     </select>
@@ -133,6 +135,7 @@
                     <button type="button" id="btn-open-settings-quick" class="mini-btn" title="Tambah Endpoint AI baru">+ Endpoint</button>
                   </div>
                   <div class="composer-right">
+                    <button type="button" id="btn-safe-toggle" class="safe-pill turbo" title="Klik untuk ganti antara Mode Turbo (otomatis) & Mode Aman (blokir perubahan file/shell)">⚡ Turbo</button>
                     <button type="button" id="btn-voice" class="voice-btn" title="Bicara dengan Mikrofon (Bahasa Indonesia)">🎤</button>
                     <button type="button" id="btn-stop" class="stop-btn hidden" title="Hentikan jawaban AI">■</button>
                     <button type="submit" id="btn-send" class="send-btn" title="Kirim pesan">↑</button>
