@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use agent_proto::AgentConfig;
 use agent_server::run_server;
 use anyhow::{Context, Result};

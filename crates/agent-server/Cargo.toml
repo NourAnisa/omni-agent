@@ -37,3 +37,6 @@ uuid.workspace = true
 png = "0.17"
 tao = "0.30"
 wry = "0.47"
+
+[target.'cfg(target_os = "windows")'.build-dependencies]
+winresource = "0.1"
