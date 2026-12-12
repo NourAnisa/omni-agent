@@ -70,6 +70,8 @@ struct ChatRequest {
     model: Option<String>,
     #[serde(default)]
     safe_mode: bool,
+    #[serde(default)]
+    deep_think: bool,
     page_context: Option<PageContext>,
     #[serde(default)]
     attachments: Vec<AttachmentPayload>,
@@ -1073,6 +1075,7 @@ async fn chat_handler(
     }
     sess.set_model_override(req.model);
     sess.set_safe_mode(req.safe_mode);
+    sess.set_deep_think(req.deep_think);
 
     let mut full_prompt = if let Some(ctx) = req.page_context {
         let mut block = String::from("[Browser Active Tab Context]\n");

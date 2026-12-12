@@ -6,6 +6,7 @@ let activeAbortController = null;
 let cancelledCurrentTurn = false;
 let currentLang = localStorage.getItem("omniLang") || "id";
 let safeMode = localStorage.getItem("omniSafeMode") === "true";
+let deepThinkMode = localStorage.getItem("omniDeepThink") === "true";
 let cachedSessions = [];
 let activeSessionIdCache = "";
 
@@ -300,6 +301,14 @@ function bindActions() {
     applySafeMode(safeMode);
   });
 
+  // Deep-Think (🧠 Pintar+) toggle
+  applyDeepThink(deepThinkMode);
+  $("btn-deep-toggle")?.addEventListener("click", () => {
+    deepThinkMode = !deepThinkMode;
+    localStorage.setItem("omniDeepThink", String(deepThinkMode));
+    applyDeepThink(deepThinkMode);
+  });
+
   // Favorite Prompts popup (⭐)
   $("btn-prompts").addEventListener("click", async () => {
     const menu = $("prompts-menu");
@@ -318,6 +327,13 @@ function applySafeMode(isSafe) {
   btn.textContent = isSafe ? "🛡️ Safe" : "⚡ Turbo";
   btn.classList.toggle("safe", isSafe);
   btn.classList.toggle("turbo", !isSafe);
+}
+
+function applyDeepThink(enabled) {
+  const btn = $("btn-deep-toggle");
+  if (!btn) return;
+  btn.textContent = enabled ? "🧠 Pintar+ ON" : "🧠 Pintar+";
+  btn.classList.toggle("safe", enabled);
 }
 
 async function renderPromptsMenu() {
@@ -1071,6 +1087,7 @@ function bindForms() {
       role: roleToUse,
       model: explicitModel,
       safe_mode: safeMode,
+      deep_think: deepThinkMode,
       attachments: attachmentsToSend
     };
 

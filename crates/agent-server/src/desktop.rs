@@ -131,45 +131,45 @@ fn try_autostart_local_bansos(workspace_dir: &std::path::Path) {
         return;
     }
 
-    // 1. Check sibling / common local locations for bansos-router-main/dist/cli/index.js
-    let mut candidates = vec![
-        workspace_dir.join("bansos-router-main/dist/cli/index.js"),
-        workspace_dir
-            .parent()
-            .map(|p| p.join("bansos-router-main/dist/cli/index.js"))
-            .unwrap_or_default(),
-    ];
-    if let Some(profile) = std::env::var_os("USERPROFILE") {
-        let home = PathBuf::from(profile);
-        candidates.push(home.join("Downloads/bansos 9router/bansos-router-main/dist/cli/index.js"));
-        candidates.push(home.join("Downloads/bansos-router-main/dist/cli/index.js"));
-        candidates.push(home.join("bansos-router-main/dist/cli/index.js"));
+    // 1. Prefer global `bansos start --bg` (latest npm global v0.6.5+)
+    let mut spawned = false;
+    if std::process::Command::new("cmd")
+        .args(["/C", "bansos", "start", "--bg"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .is_ok()
+    {
+        spawned = true;
     }
 
-    let mut spawned = false;
-    for script in candidates {
-        if script.exists() {
-            if std::process::Command::new("node")
-                .args([script.to_str().unwrap_or_default(), "daemon"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()
-                .is_ok()
+    // 2. Fallback: check sibling / common local locations for bansos-router-main/dist/cli/index.js
+    if !spawned {
+        let mut candidates = vec![
+            workspace_dir.join("bansos-router-main/dist/cli/index.js"),
+            workspace_dir
+                .parent()
+                .map(|p| p.join("bansos-router-main/dist/cli/index.js"))
+                .unwrap_or_default(),
+        ];
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            let home = PathBuf::from(profile);
+            candidates
+                .push(home.join("Downloads/bansos 9router/bansos-router-main/dist/cli/index.js"));
+            candidates.push(home.join("Downloads/bansos-router-main/dist/cli/index.js"));
+            candidates.push(home.join("bansos-router-main/dist/cli/index.js"));
+        }
+        for script in candidates {
+            if script.exists()
+                && std::process::Command::new("node")
+                    .args([script.to_str().unwrap_or_default(), "daemon"])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn()
+                    .is_ok()
             {
                 spawned = true;
                 break;
             }
         }
-    }
-
-    // 2. Otherwise try global `bansos daemon` if installed on PATH
-    if !spawned
-        && std::process::Command::new("bansos")
-            .arg("daemon")
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .is_ok()
-    {
-        spawned = true;
     }
 
     // 3. Briefly wait (up to 1.8s) for Bansos port 17070 to bind so UI sees all Bansos models immediately
