@@ -148,6 +148,15 @@ impl AgentSession {
         self.router.health_check().await
     }
 
+    /// Keeps RAM usage bounded on long-running sessions (full history stays on disk in transcript.jsonl).
+    fn prune_in_memory_history(&mut self) {
+        const MAX_RAM_MESSAGES: usize = 40;
+        if self.messages.len() > MAX_RAM_MESSAGES + 1 {
+            let drain_end = self.messages.len() - MAX_RAM_MESSAGES;
+            self.messages.drain(1..drain_end);
+        }
+    }
+
     /// Runs a full ReAct turn: user prompt -> LLM -> (optional tool calls loop) -> final reply.
     pub async fn send_user_message(&mut self, input: impl Into<String>) -> Result<TurnResult> {
         let user_msg = ChatMessage::user(input);
@@ -156,6 +165,7 @@ impl AgentSession {
             .memory
             .append_transcript(&self.session_id, &user_msg);
         self.messages.push(user_msg);
+        self.prune_in_memory_history();
 
         let schemas = self.tools.schemas();
         let mut tool_steps = 0;

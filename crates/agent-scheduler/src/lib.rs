@@ -84,9 +84,20 @@ impl SchedulerEngine {
     ) -> tokio::task::JoinHandle<()> {
         let engine = Arc::clone(self);
         tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(Duration::from_secs(15));
             loop {
-                ticker.tick().await;
+                let has_enabled_jobs = {
+                    let guard = engine.jobs.lock().await;
+                    guard
+                        .iter()
+                        .any(|j| j.config.enabled && j.config.interval_secs > 0)
+                };
+                // Sleep longer when idle to keep CPU usage at ~0%
+                let sleep_secs = if has_enabled_jobs { 15 } else { 60 };
+                tokio::time::sleep(Duration::from_secs(sleep_secs)).await;
+                if !has_enabled_jobs {
+                    continue;
+                }
+
                 let now = Utc::now();
                 let due_jobs: Vec<(usize, ScheduledJobConfig)> = {
                     let guard = engine.jobs.lock().await;
