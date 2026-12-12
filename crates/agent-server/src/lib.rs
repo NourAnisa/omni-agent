@@ -301,14 +301,73 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
             continue;
         };
         let url = format!("{}/models", p.base_url.trim_end_matches('/'));
+        let key_lower = p.api_key.trim().to_ascii_lowercase();
+        let is_keyless = key_lower.is_empty()
+            || matches!(
+                key_lower.as_str(),
+                "unused" | "free" | "local" | "bansos" | "none" | "dummy"
+            );
         if let Ok(resp) = client.get(&url).bearer_auth(&p.api_key).send().await {
             if resp.status().is_success() {
                 if let Ok(val) = resp.json::<serde_json::Value>().await {
                     if let Some(arr) = val.get("data").and_then(|d| d.as_array()) {
-                        for item in arr.iter().take(50) {
+                        let mut added_for_provider = 0usize;
+                        for item in arr {
+                            if added_for_provider >= 50 {
+                                break;
+                            }
+                            // Filter out non-chat models (audio, image, embedding, etc.)
+                            if let Some(mt) = item.get("model_type").and_then(|v| v.as_str()) {
+                                if !mt.eq_ignore_ascii_case("chat") {
+                                    continue;
+                                }
+                            }
+                            // Filter out offline / unavailable / inactive models
+                            if let Some(avail) = item
+                                .get("availability_last_hour_percent")
+                                .and_then(|v| v.as_f64())
+                            {
+                                if avail <= 0.0 {
+                                    continue;
+                                }
+                            }
+                            if let Some(recent) = item
+                                .get("availability")
+                                .and_then(|a| a.get("recent"))
+                                .and_then(|v| v.as_f64())
+                            {
+                                if recent <= 0.0 {
+                                    continue;
+                                }
+                            }
+                            if item.get("active").and_then(|v| v.as_bool()) == Some(false) {
+                                continue;
+                            }
+                            if let Some(st) = item.get("status").and_then(|v| v.as_str()) {
+                                let sl = st.to_ascii_lowercase();
+                                if sl == "offline" || sl == "inactive" || sl == "deprecated" {
+                                    continue;
+                                }
+                            }
+                            // Filter out paid/pro-only models when using a keyless/free API key
+                            if is_keyless {
+                                if item.get("usage_based_only").and_then(|v| v.as_bool())
+                                    == Some(true)
+                                {
+                                    continue;
+                                }
+                                if let Some(tier) = item.get("tier").and_then(|v| v.as_str()) {
+                                    let tl = tier.to_ascii_lowercase();
+                                    if tl == "pro" || tl == "paid" || tl == "enterprise" {
+                                        continue;
+                                    }
+                                }
+                            }
+
                             if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
                                 let spec = format!("{name}/{id}");
                                 if seen.insert(spec.clone()) {
+                                    added_for_provider += 1;
                                     online_specs.push(spec.clone());
                                     online_models.push(serde_json::json!({
                                         "spec": spec,
