@@ -105,6 +105,10 @@ impl AgentSession {
         self.model_override = model.filter(|s| !s.trim().is_empty());
     }
 
+    pub fn update_roles(&mut self, roles: agent_proto::RoleRoutingConfig) {
+        self.router.update_roles(roles);
+    }
+
     pub fn memory(&self) -> &MemoryStore {
         &self.ctx.memory
     }

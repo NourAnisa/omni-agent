@@ -232,13 +232,41 @@ async function loadModels() {
     const res = await fetch("/api/models");
     const data = await res.json();
     const models = data.models || [];
-    picker.innerHTML = `<option value="">✦ Auto (Failover Role)</option>`;
-    for (const m of models) {
-      const opt = document.createElement("option");
-      opt.value = m.spec;
-      opt.textContent = `${m.online ? "● " : "○ "}${m.provider} / ${m.model}`;
-      picker.appendChild(opt);
+    const combos = data.combos || [];
+    const onlineCount = data.online_count || models.length;
+
+    picker.innerHTML = "";
+    const autoOpt = document.createElement("option");
+    autoOpt.value = "";
+    autoOpt.textContent = onlineCount > 0
+      ? `✦ Auto Combo — Semua Tugas (${onlineCount} AI aktif)`
+      : "⚠ Belum ada AI aktif — klik + Endpoint";
+    picker.appendChild(autoOpt);
+
+    if (onlineCount > 0 && combos.length) {
+      const grpCombo = document.createElement("optgroup");
+      grpCombo.label = "⚡ Smart Auto Combos (Failover Otomatis)";
+      for (const c of combos) {
+        const opt = document.createElement("option");
+        opt.value = c.id;
+        opt.textContent = c.label;
+        grpCombo.appendChild(opt);
+      }
+      picker.appendChild(grpCombo);
     }
+
+    if (models.length) {
+      const grpOnline = document.createElement("optgroup");
+      grpOnline.label = `● AI Aktif Online (${models.length})`;
+      for (const m of models) {
+        const opt = document.createElement("option");
+        opt.value = m.spec;
+        opt.textContent = `● ${m.provider} / ${m.model}`;
+        grpOnline.appendChild(opt);
+      }
+      picker.appendChild(grpOnline);
+    }
+
     if (current) picker.value = current;
   } catch (_) {}
 }
@@ -470,10 +498,20 @@ function bindForms() {
     appendChat("user", prompt);
     $("btn-send").disabled = true;
 
+    const selectedVal = $("model-picker").value;
+    let roleToUse = $("role-picker").value;
+    let explicitModel = null;
+    if (selectedVal.startsWith("combo:")) {
+      roleToUse = selectedVal.slice("combo:".length);
+      $("role-picker").value = roleToUse;
+    } else if (selectedVal) {
+      explicitModel = selectedVal;
+    }
+
     const payload = {
       prompt,
-      role: $("role-picker").value,
-      model: $("model-picker").value || null
+      role: roleToUse,
+      model: explicitModel
     };
 
     if (wsSocket && wsSocket.readyState === WebSocket.OPEN) {

@@ -38,6 +38,10 @@ impl ModelRouter {
         Ok(Self { config, http })
     }
 
+    pub fn update_roles(&mut self, roles: agent_proto::RoleRoutingConfig) {
+        self.config.roles = roles;
+    }
+
     /// Executes a chat completion for an explicit `provider/model` spec (used by the UI Model Picker),
     /// or falls back to the role's candidate list if `explicit_spec` is `None`.
     pub async fn complete_with_override(

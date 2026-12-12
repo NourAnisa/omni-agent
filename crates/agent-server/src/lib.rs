@@ -231,8 +231,9 @@ async fn list_providers_handler(State(state): State<Arc<AppState>>) -> Json<serd
     }))
 }
 
-/// Discovers live models from every configured endpoint's `/models` API (2s timeout)
-/// and merges them with configured role candidates so the UI Model Picker always has rich choices.
+/// Discovers ONLY live/online models from active endpoints (`/models`, 2s timeout),
+/// automatically builds Smart Combos (coding, reasoning, fast, vision, long_ctx) from live models,
+/// and syncs them into the running AgentSession so Auto Failover never hits offline providers.
 async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     let cfg = state.config.lock().await.clone();
     let client = reqwest::Client::builder()
@@ -240,10 +241,10 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
 
-    let mut discovered: Vec<serde_json::Value> = Vec::new();
+    let mut online_models: Vec<serde_json::Value> = Vec::new();
+    let mut online_specs: Vec<String> = Vec::new();
     let mut seen = std::collections::HashSet::new();
 
-    // 1. Live fetch from each configured provider
     let mut prov_names: Vec<String> = cfg.providers.keys().cloned().collect();
     prov_names.sort();
     for name in &prov_names {
@@ -255,11 +256,12 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
             if resp.status().is_success() {
                 if let Ok(val) = resp.json::<serde_json::Value>().await {
                     if let Some(arr) = val.get("data").and_then(|d| d.as_array()) {
-                        for item in arr.iter().take(40) {
+                        for item in arr.iter().take(50) {
                             if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
                                 let spec = format!("{name}/{id}");
                                 if seen.insert(spec.clone()) {
-                                    discovered.push(serde_json::json!({
+                                    online_specs.push(spec.clone());
+                                    online_models.push(serde_json::json!({
                                         "spec": spec,
                                         "provider": name,
                                         "model": id,
@@ -274,28 +276,87 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
         }
     }
 
-    // 2. Always include configured role models as fallback options
-    for role in [
-        ModelRole::Coding,
-        ModelRole::Reasoning,
-        ModelRole::Fast,
-        ModelRole::Vision,
-        ModelRole::LongCtx,
-    ] {
-        for spec in cfg.roles.candidates_for(role) {
-            if seen.insert(spec.clone()) {
-                let (provider, model) = spec.split_once('/').unwrap_or(("router", spec));
-                discovered.push(serde_json::json!({
-                    "spec": spec,
-                    "provider": provider,
-                    "model": model,
-                    "online": false
-                }));
-            }
+    // Automatically build Smart Combos from live/online models
+    let pick_combo = |keywords: &[&str]| -> Vec<String> {
+        let mut matched: Vec<String> = online_specs
+            .iter()
+            .filter(|s| {
+                let lower = s.to_ascii_lowercase();
+                keywords.iter().any(|kw| lower.contains(kw))
+            })
+            .take(5)
+            .cloned()
+            .collect();
+        if matched.is_empty() {
+            matched = online_specs.iter().take(4).cloned().collect();
         }
+        matched
+    };
+
+    let coding_combo = pick_combo(&[
+        "toolcall",
+        "coding",
+        "codestral",
+        "kilo-auto",
+        "deepseek",
+        "flint",
+    ]);
+    let reasoning_combo = pick_combo(&[
+        "reasoning",
+        "ultra",
+        "pro",
+        "savant",
+        "r1",
+        "deepseek",
+        "big-pickle",
+    ]);
+    let fast_combo = pick_combo(&["flash", "lightning", "fast", "mini", "ember", "iceman"]);
+    let vision_combo = pick_combo(&["vl", "vision", "omni", "gpt-4o"]);
+    let long_ctx_combo = pick_combo(&["gemini", "nemo", "ultra", "super", "deepseek"]);
+
+    if !online_specs.is_empty() {
+        let auto_roles = agent_proto::RoleRoutingConfig {
+            coding: coding_combo.clone(),
+            reasoning: reasoning_combo.clone(),
+            fast: fast_combo.clone(),
+            vision: vision_combo.clone(),
+            long_ctx: long_ctx_combo.clone(),
+        };
+        state.session.lock().await.update_roles(auto_roles);
     }
 
-    Json(serde_json::json!({ "models": discovered }))
+    let combos = serde_json::json!([
+        {
+            "id": "combo:coding",
+            "role": "coding",
+            "label": format!("💻 Auto Combo: Coding & Tools ({} AI aktif)", coding_combo.len()),
+            "models": coding_combo
+        },
+        {
+            "id": "combo:reasoning",
+            "role": "reasoning",
+            "label": format!("🧠 Auto Combo: Analisis & Rencana ({} AI aktif)", reasoning_combo.len()),
+            "models": reasoning_combo
+        },
+        {
+            "id": "combo:fast",
+            "role": "fast",
+            "label": format!("⚡ Auto Combo: Chat Cepat ({} AI aktif)", fast_combo.len()),
+            "models": fast_combo
+        },
+        {
+            "id": "combo:vision",
+            "role": "vision",
+            "label": format!("👁️ Auto Combo: Visual & Gambar ({} AI aktif)", vision_combo.len()),
+            "models": vision_combo
+        }
+    ]);
+
+    Json(serde_json::json!({
+        "online_count": online_models.len(),
+        "combos": combos,
+        "models": online_models
+    }))
 }
 
 async fn upsert_provider_handler(
