@@ -19,6 +19,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use tower_http::cors::{Any, CorsLayer};
 use tracing::info;
+use uuid::Uuid;
 
 const INDEX_HTML: &str = include_str!("../../../ui/index.html");
 const STYLES_CSS: &str = include_str!("../../../ui/styles.css");
@@ -27,12 +28,22 @@ const MANIFEST_JSON: &str = include_str!("../../../ui/manifest.webmanifest");
 const SW_JS: &str = include_str!("../../../ui/sw.js");
 const LOGO_PNG: &[u8] = include_bytes!("../../../assets/logo.png");
 
+#[derive(Debug, Clone, Serialize)]
+struct CompanionNode {
+    id: String,
+    name: String,
+    pairing_token: String,
+    created_at: String,
+}
+
 struct AppState {
     config_path: PathBuf,
     workspace_dir: PathBuf,
+    memory_root: Option<PathBuf>,
     config: Mutex<AgentConfig>,
     session: Arc<Mutex<AgentSession>>,
     scheduler: Arc<SchedulerEngine>,
+    nodes: Mutex<Vec<CompanionNode>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -107,6 +118,11 @@ struct SwarmRequest {
 struct UpdateMemoryRequest {
     file: String,
     content: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct PairNodeRequest {
+    name: String,
 }
 
 fn default_timeout() -> u64 {
@@ -426,6 +442,67 @@ async fn artifacts_handler(State(state): State<Arc<AppState>>) -> Json<serde_jso
     }))
 }
 
+async fn list_sessions_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let sess = state.session.lock().await;
+    let sessions_dir = sess.memory().root().join("sessions");
+    let mut ids = Vec::new();
+    if let Ok(entries) = fs::read_dir(&sessions_dir) {
+        for entry in entries.flatten() {
+            if entry.path().is_dir() {
+                ids.push(entry.file_name().to_string_lossy().to_string());
+            }
+        }
+    }
+    ids.sort();
+    ids.reverse();
+    Json(serde_json::json!({
+        "active_session_id": sess.session_id,
+        "sessions": ids,
+    }))
+}
+
+async fn new_session_handler(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let cfg = state.config.lock().await.clone();
+    let current_role = { state.session.lock().await.role };
+    let mut fresh = AgentSession::new(
+        cfg.clone(),
+        state.workspace_dir.clone(),
+        state.memory_root.clone(),
+        current_role,
+    )
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let _ = fresh.connect_mcp_servers(&cfg).await;
+    let new_id = fresh.session_id.clone();
+    *state.session.lock().await = fresh;
+
+    Ok(Json(serde_json::json!({
+        "created": true,
+        "session_id": new_id,
+    })))
+}
+
+async fn list_nodes_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let nodes = state.nodes.lock().await.clone();
+    Json(serde_json::json!({ "nodes": nodes }))
+}
+
+async fn pair_node_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<PairNodeRequest>,
+) -> Json<serde_json::Value> {
+    let token = format!("omni_node_{}", &Uuid::new_v4().to_string()[..12]);
+    let node = CompanionNode {
+        id: Uuid::new_v4().to_string(),
+        name: req.name,
+        pairing_token: token,
+        created_at: format!("{:?}", std::time::SystemTime::now()),
+    };
+    state.nodes.lock().await.push(node.clone());
+    Json(serde_json::json!({ "paired": true, "node": node }))
+}
+
 async fn chat_handler(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ChatRequest>,
@@ -593,7 +670,7 @@ pub async fn build_router(
     let mut session_obj = AgentSession::new(
         config.clone(),
         workspace_dir.clone(),
-        memory_root,
+        memory_root.clone(),
         ModelRole::Coding,
     )?;
     let mcp_count = session_obj.connect_mcp_servers(&config).await;
@@ -605,13 +682,16 @@ pub async fn build_router(
     let scheduler = Arc::new(SchedulerEngine::new(config.scheduler.jobs.clone()));
 
     let _tg_handle = spawn_telegram_poller(config.channels.telegram.clone(), session.clone());
+    let _sched_handle = scheduler.spawn_background_loop(session.clone());
 
     let state = Arc::new(AppState {
         config_path,
         workspace_dir,
+        memory_root,
         config: Mutex::new(config),
         session,
         scheduler,
+        nodes: Mutex::new(Vec::new()),
     });
 
     let cors = CorsLayer::new()
@@ -641,6 +721,10 @@ pub async fn build_router(
             get(memory_handler).post(update_memory_handler),
         )
         .route("/api/artifacts", get(artifacts_handler))
+        .route("/api/sessions", get(list_sessions_handler))
+        .route("/api/sessions/new", post(new_session_handler))
+        .route("/api/nodes", get(list_nodes_handler))
+        .route("/api/nodes/pair", post(pair_node_handler))
         .route("/api/chat", post(chat_handler))
         .route("/api/webhook/:channel", post(webhook_handler))
         .route("/api/jobs", get(list_jobs_handler).post(add_job_handler))
@@ -759,7 +843,7 @@ mod tests {
             .unwrap()
             .contains("Verified via e2e test"));
 
-        // 4. Artifacts endpoint
+        // 4. Artifacts, Multi-Session & Companion Node Pairing
         let arts: serde_json::Value = client
             .get(format!("{base}/api/artifacts"))
             .send()
@@ -769,6 +853,31 @@ mod tests {
             .await
             .unwrap();
         assert!(arts["artifacts"].is_array());
+
+        let new_sess: serde_json::Value = client
+            .post(format!("{base}/api/sessions/new"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(new_sess["created"], true);
+
+        let paired: serde_json::Value = client
+            .post(format!("{base}/api/nodes/pair"))
+            .json(&serde_json::json!({ "name": "My Android Phone" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(paired["paired"], true);
+        assert!(paired["node"]["pairing_token"]
+            .as_str()
+            .unwrap()
+            .starts_with("omni_node_"));
 
         server_task.abort();
         let _ = fs::remove_dir_all(tmp_root);

@@ -39,6 +39,7 @@
     </div>
 
     <div class="topbar-actions">
+      <button id="btn-new-session" class="btn-ghost" title="Start a fresh agent session">+ New Session</button>
       <button id="btn-dream" class="btn-ghost" title="Run OpenClaw-style background memory curation">Dream Sweep</button>
       <button id="btn-refresh" class="btn-ghost" title="Refresh workspace & state">Refresh</button>
     </div>
@@ -236,6 +237,20 @@
         <div class="card">
           <h3>Scheduled Jobs</h3>
           <div id="jobs-list" class="endpoints-list">Loading jobs...</div>
+        </div>
+
+        <div class="two-col">
+          <form id="node-form" class="card stack">
+            <h3>Pair Companion Node (Android / iPhone / Remote)</h3>
+            <input id="node-name" type="text" placeholder="Device Name (e.g. My Android Phone)" required />
+            <button type="submit" class="btn-primary">Generate Pairing Token</button>
+            <div id="node-feedback" class="feedback"></div>
+          </form>
+
+          <div class="card">
+            <h3>Paired Companion Nodes</h3>
+            <div id="nodes-list" class="endpoints-list">No nodes paired yet.</div>
+          </div>
         </div>
       </div>
     </main>

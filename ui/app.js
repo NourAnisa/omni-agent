@@ -1,4 +1,5 @@
 const $ = (id) => document.getElementById(id);
+let wsSocket = null;
 
 async function init() {
   if ("serviceWorker" in navigator) {
@@ -7,7 +8,48 @@ async function init() {
   bindNavigation();
   bindWorkspaceActions();
   bindForms();
-  await Promise.all([loadHealth(), loadFiles(), loadEndpoints(), loadMemory(), loadJobs(), loadArtifacts()]);
+  connectWebSocket();
+  await Promise.all([
+    loadHealth(),
+    loadFiles(),
+    loadEndpoints(),
+    loadMemory(),
+    loadJobs(),
+    loadArtifacts(),
+    loadNodes()
+  ]);
+}
+
+function connectWebSocket() {
+  try {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${proto}//${location.host}/ws`);
+    ws.onopen = () => {
+      wsSocket = ws;
+    };
+    ws.onclose = () => {
+      wsSocket = null;
+      setTimeout(connectWebSocket, 4000);
+    };
+    ws.onmessage = (ev) => {
+      try {
+        const data = JSON.parse(ev.data);
+        if (data.event === "reply") {
+          appendChat(
+            "assistant",
+            data.reply,
+            `${data.provider}/${data.model} • live-ws • tool steps: ${data.tool_steps}`
+          );
+          $("btn-send").disabled = false;
+          loadFiles();
+          loadArtifacts();
+        } else if (data.event === "error") {
+          appendChat("system", `Error: ${data.error}`);
+          $("btn-send").disabled = false;
+        }
+      } catch (_) {}
+    };
+  } catch (_) {}
 }
 
 function bindNavigation() {
@@ -37,12 +79,25 @@ function bindNavigation() {
 
 function bindWorkspaceActions() {
   $("btn-reload-files").addEventListener("click", loadFiles);
+  $("btn-new-session").addEventListener("click", async () => {
+    try {
+      const res = await fetch("/api/sessions/new", { method: "POST" });
+      const data = await res.json();
+      $("chat-messages").innerHTML = "";
+      appendChat("system", `Started fresh session: ${data.session_id.slice(0, 8)}`);
+      loadArtifacts();
+    } catch (err) {
+      appendChat("system", `Failed to start new session: ${err.message}`);
+    }
+  });
   $("btn-refresh").addEventListener("click", () => {
     loadHealth();
     loadFiles();
     loadEndpoints();
     loadMemory();
     loadJobs();
+    loadArtifacts();
+    loadNodes();
   });
 
   $("btn-dream").addEventListener("click", async () => {
@@ -220,6 +275,28 @@ async function loadMemory() {
   }
 }
 
+async function loadNodes() {
+  const list = $("nodes-list");
+  try {
+    const res = await fetch("/api/nodes");
+    const data = await res.json();
+    const nodes = data.nodes || [];
+    if (!nodes.length) {
+      list.textContent = "No companion nodes paired yet.";
+      return;
+    }
+    list.innerHTML = "";
+    for (const n of nodes) {
+      const row = document.createElement("div");
+      row.className = "ep-row";
+      row.innerHTML = `<div><strong>${n.name}</strong></div><div>${n.pairing_token}</div>`;
+      list.appendChild(row);
+    }
+  } catch (err) {
+    list.textContent = `Error: ${err.message}`;
+  }
+}
+
 async function loadJobs() {
   const list = $("jobs-list");
   try {
@@ -257,6 +334,11 @@ function bindForms() {
     $("chat-input").value = "";
     appendChat("user", prompt);
     $("btn-send").disabled = true;
+
+    if (wsSocket && wsSocket.readyState === WebSocket.OPEN) {
+      wsSocket.send(JSON.stringify({ prompt, role: $("global-role").value }));
+      return;
+    }
 
     try {
       const res = await fetch("/api/chat", {
@@ -406,6 +488,25 @@ function bindForms() {
       loadJobs();
     } catch (err) {
       $("job-feedback").textContent = `Error: ${err.message}`;
+    }
+  });
+
+  $("node-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("node-feedback").textContent = "Pairing...";
+    try {
+      const res = await fetch("/api/nodes/pair", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: $("node-name").value.trim() })
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      $("node-feedback").textContent = `Paired! Token: ${data.node.pairing_token}`;
+      $("node-name").value = "";
+      loadNodes();
+    } catch (err) {
+      $("node-feedback").textContent = `Error: ${err.message}`;
     }
   });
 }

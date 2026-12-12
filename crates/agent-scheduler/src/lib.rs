@@ -1,3 +1,4 @@
+use agent_core::AgentSession;
 use agent_memory::MemoryStore;
 use agent_proto::{ChatMessage, MessageRole, ScheduledJobConfig};
 use anyhow::Result;
@@ -5,8 +6,9 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::fs;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::Mutex;
-use tracing::info;
+use tracing::{info, warn};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct JobStatus {
@@ -72,6 +74,63 @@ impl SchedulerEngine {
             run_count: 0,
             last_run: None,
         });
+    }
+
+    /// Spawns a background autonomous loop that checks due jobs every 15 seconds
+    /// and executes them against the shared AgentSession.
+    pub fn spawn_background_loop(
+        self: &Arc<Self>,
+        session: Arc<Mutex<AgentSession>>,
+    ) -> tokio::task::JoinHandle<()> {
+        let engine = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(15));
+            loop {
+                ticker.tick().await;
+                let now = Utc::now();
+                let due_jobs: Vec<(usize, ScheduledJobConfig)> = {
+                    let guard = engine.jobs.lock().await;
+                    guard
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, j)| {
+                            j.config.enabled
+                                && j.config.interval_secs > 0
+                                && match j.last_run {
+                                    None => true,
+                                    Some(prev) => {
+                                        (now - prev).num_seconds() >= j.config.interval_secs as i64
+                                    }
+                                }
+                        })
+                        .map(|(i, j)| (i, j.config.clone()))
+                        .collect()
+                };
+
+                for (idx, job) in due_jobs {
+                    info!(job = %job.name, "executing scheduled autonomous job");
+                    let prompt = format!("[Scheduled Job: {}]\n{}", job.name, job.prompt);
+                    let run_res = {
+                        let mut sess = session.lock().await;
+                        let prev_role = sess.role;
+                        sess.set_role(job.role);
+                        let res = sess.send_user_message(prompt).await;
+                        sess.set_role(prev_role);
+                        res
+                    };
+
+                    if let Err(err) = run_res {
+                        warn!(job = %job.name, error = %err, "scheduled job execution failed");
+                    }
+
+                    let mut guard = engine.jobs.lock().await;
+                    if let Some(tracked) = guard.get_mut(idx) {
+                        tracked.run_count += 1;
+                        tracked.last_run = Some(Utc::now());
+                    }
+                }
+            }
+        })
     }
 
     /// Background Memory Curation ("Dreaming"):
