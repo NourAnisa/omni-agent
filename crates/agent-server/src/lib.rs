@@ -9,7 +9,7 @@ use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{Html, IntoResponse};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -153,6 +153,11 @@ struct AddMcpRequest {
     command: String,
     #[serde(default)]
     args: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RenameSessionRequest {
+    title: String,
 }
 
 fn default_timeout() -> u64 {
@@ -629,7 +634,11 @@ async fn list_sessions_handler(State(state): State<Arc<AppState>>) -> Json<serde
                 .map(|d| d.as_millis())
                 .unwrap_or(0);
 
-            let mut title = format!("Chat {}", &id[..id.len().min(8)]);
+            let mut title = fs::read_to_string(p.join("title.txt"))
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("Chat {}", &id[..id.len().min(8)]));
             let mut msg_count = 0usize;
             if let Ok(raw) = fs::read_to_string(&transcript) {
                 for line in raw.lines() {
@@ -710,6 +719,49 @@ async fn get_session_history_handler(
         "session_id": session_id,
         "messages": messages
     })))
+}
+
+async fn delete_session_handler(
+    State(state): State<Arc<AppState>>,
+    AxumPath(session_id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if session_id.contains("..") || session_id.contains('/') || session_id.contains('\\') {
+        return Err((StatusCode::BAD_REQUEST, "Invalid session id".into()));
+    }
+    let dir = {
+        let sess = state.session.lock().await;
+        sess.memory().root().join("sessions").join(&session_id)
+    };
+    if dir.exists() {
+        fs::remove_dir_all(&dir).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
+    Ok(Json(
+        serde_json::json!({ "deleted": true, "id": session_id }),
+    ))
+}
+
+async fn rename_session_handler(
+    State(state): State<Arc<AppState>>,
+    AxumPath(session_id): AxumPath<String>,
+    Json(req): Json<RenameSessionRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if session_id.contains("..") || session_id.contains('/') || session_id.contains('\\') {
+        return Err((StatusCode::BAD_REQUEST, "Invalid session id".into()));
+    }
+    let title = req.title.trim().chars().take(60).collect::<String>();
+    if title.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "Title cannot be empty".into()));
+    }
+    let dir = {
+        let sess = state.session.lock().await;
+        sess.memory().root().join("sessions").join(&session_id)
+    };
+    fs::create_dir_all(&dir).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    fs::write(dir.join("title.txt"), &title)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(
+        serde_json::json!({ "renamed": true, "id": session_id, "title": title }),
+    ))
 }
 
 async fn get_workspace_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
@@ -1097,7 +1149,12 @@ pub async fn build_router(
         .route("/api/artifacts", get(artifacts_handler))
         .route("/api/sessions", get(list_sessions_handler))
         .route("/api/sessions/new", post(new_session_handler))
-        .route("/api/sessions/:id", get(get_session_history_handler))
+        .route(
+            "/api/sessions/:id",
+            get(get_session_history_handler).delete(delete_session_handler),
+        )
+        .route("/api/sessions/:id/rename", post(rename_session_handler))
+        .route("/api/sessions/:id/delete", delete(delete_session_handler))
         .route(
             "/api/workspace",
             get(get_workspace_handler).post(change_workspace_handler),

@@ -2,6 +2,9 @@ const $ = (id) => document.getElementById(id);
 let wsSocket = null;
 let pendingAttachments = [];
 let speechRecognizer = null;
+let activeAbortController = null;
+let cancelledCurrentTurn = false;
+let currentLang = localStorage.getItem("omniLang") || "id";
 
 async function init() {
   if ("serviceWorker" in navigator) {
@@ -41,20 +44,20 @@ function connectWebSocket() {
     ws.onmessage = (ev) => {
       try {
         const data = JSON.parse(ev.data);
+        if (cancelledCurrentTurn) return;
         if (data.event === "reply") {
-          hideThinking();
+          setBusy(false);
           appendChat(
             "assistant",
             data.reply,
-            `${data.provider}/${data.model}${data.tool_steps ? ` • ${data.tool_steps} tool step(s)` : ""}`
+            `${data.provider}/${data.model}${data.tool_steps ? ` • ${data.tool_steps} tool step(s)` : ""}`,
+            true
           );
-          $("btn-send").disabled = false;
           loadSessions();
           loadArtifacts();
         } else if (data.event === "error") {
-          hideThinking();
+          setBusy(false);
           appendChat("system", friendlyError(data.error));
-          $("btn-send").disabled = false;
         }
       } catch (_) {}
     };
@@ -226,8 +229,65 @@ function bindActions() {
     if (e.dataTransfer?.files?.length) handleFilesAdded(e.dataTransfer.files);
   });
 
-  // Voice Input (Web Speech API - Indonesian)
+  // Voice Input (Web Speech API - Indonesian / English)
   $("btn-voice").addEventListener("click", toggleVoiceInput);
+
+  // Stop generation button
+  $("btn-stop").addEventListener("click", () => {
+    cancelledCurrentTurn = true;
+    if (activeAbortController) {
+      activeAbortController.abort();
+      activeAbortController = null;
+    }
+    setBusy(false);
+    appendChat("system", currentLang === "en" ? "Generation stopped." : "Jawaban dihentikan.");
+  });
+
+  // Theme Switcher (Dark / Light)
+  const savedTheme = localStorage.getItem("omniTheme") || "dark";
+  applyTheme(savedTheme);
+  $("btn-theme").addEventListener("click", () => {
+    const next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
+    applyTheme(next);
+    localStorage.setItem("omniTheme", next);
+  });
+
+  // Language Switcher (ID / EN)
+  applyLang(currentLang);
+  $("btn-lang").addEventListener("click", () => {
+    currentLang = currentLang === "id" ? "en" : "id";
+    localStorage.setItem("omniLang", currentLang);
+    applyLang(currentLang);
+  });
+}
+
+function applyTheme(theme) {
+  if (theme === "light") {
+    document.documentElement.setAttribute("data-theme", "light");
+    $("btn-theme").textContent = "☀️";
+  } else {
+    document.documentElement.removeAttribute("data-theme");
+    $("btn-theme").textContent = "🌙";
+  }
+}
+
+function applyLang(lang) {
+  $("btn-lang").textContent = lang.toUpperCase();
+  const isEn = lang === "en";
+  $("btn-new-conv").textContent = isEn ? "+ New Conversation" : "+ Percakapan Baru";
+  $("chat-input").placeholder = isEn
+    ? "Ask anything... (Enter to send, drop files/images here)"
+    : "Ketik pesan apa saja... (Enter untuk kirim, seret file/gambar ke sini)";
+  const heroH1 = document.querySelector("#welcome-hero h1");
+  if (heroH1) heroH1.textContent = isEn ? "How can I help today?" : "Ada yang bisa dibantu?";
+}
+
+function setBusy(isBusy) {
+  $("btn-send").classList.toggle("hidden", isBusy);
+  $("btn-stop").classList.toggle("hidden", !isBusy);
+  $("btn-send").disabled = isBusy;
+  if (isBusy) showThinking();
+  else hideThinking();
 }
 
 function handleFilesAdded(fileList) {
@@ -349,7 +409,7 @@ function renderMarkdown(rawText) {
   return html;
 }
 
-function appendChat(role, text, meta = "") {
+function appendChat(role, text, meta = "", animate = false) {
   const hero = $("welcome-hero");
   if (hero) hero.remove();
   const el = document.createElement("div");
@@ -363,15 +423,35 @@ function appendChat(role, text, meta = "") {
   const body = document.createElement("div");
   if (role === "assistant") {
     body.className = "md-body";
-    body.innerHTML = renderMarkdown(text);
-    body.querySelectorAll(".copy-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const code = btn.closest(".code-block")?.querySelector("code")?.textContent || "";
-        navigator.clipboard?.writeText(code);
-        btn.textContent = "Copied!";
-        setTimeout(() => (btn.textContent = "Copy"), 1500);
+    const renderFinal = () => {
+      body.innerHTML = renderMarkdown(text);
+      body.querySelectorAll(".copy-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const code = btn.closest(".code-block")?.querySelector("code")?.textContent || "";
+          navigator.clipboard?.writeText(code);
+          btn.textContent = "Copied!";
+          setTimeout(() => (btn.textContent = "Copy"), 1500);
+        });
       });
-    });
+      $("chat-messages").scrollTop = $("chat-messages").scrollHeight;
+    };
+
+    if (animate && text.length > 0 && text.length < 3500) {
+      let idx = 0;
+      const step = Math.max(8, Math.ceil(text.length / 35));
+      const timer = setInterval(() => {
+        if (cancelledCurrentTurn || idx >= text.length) {
+          clearInterval(timer);
+          renderFinal();
+          return;
+        }
+        idx += step;
+        body.textContent = text.slice(0, idx);
+        $("chat-messages").scrollTop = $("chat-messages").scrollHeight;
+      }, 18);
+    } else {
+      renderFinal();
+    }
   } else {
     body.textContent = text;
   }
@@ -482,12 +562,51 @@ async function loadSessions() {
     }
     box.innerHTML = "";
     for (const s of sessions) {
-      const item = document.createElement("div");
-      item.className = `file-item${s.id === activeId ? " selected" : ""}`;
-      item.title = `${s.title} (${s.messages} pesan)`;
-      item.textContent = `💬 ${s.title}`;
-      item.addEventListener("click", () => openSessionHistory(s.id, s.title, item));
-      box.appendChild(item);
+      const row = document.createElement("div");
+      row.className = `session-row${s.id === activeId ? " selected" : ""}`;
+      row.innerHTML = `<span class="session-title" title="${escapeHtml(s.title)}">💬 ${escapeHtml(s.title)}</span>
+        <span class="session-actions">
+          <button type="button" class="sess-act-btn act-rename" title="Ganti Nama">✏️</button>
+          <button type="button" class="sess-act-btn act-export" title="Export Markdown (.md)">⬇️</button>
+          <button type="button" class="sess-act-btn act-del" title="Hapus">🗑️</button>
+        </span>`;
+
+      row.querySelector(".session-title").addEventListener("click", () => openSessionHistory(s.id, s.title, row));
+
+      row.querySelector(".act-rename").addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const nextTitle = prompt("Nama baru untuk percakapan ini:", s.title);
+        if (!nextTitle || !nextTitle.trim()) return;
+        await fetch(`/api/sessions/${encodeURIComponent(s.id)}/rename`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title: nextTitle.trim() })
+        });
+        loadSessions();
+      });
+
+      row.querySelector(".act-export").addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const r = await fetch(`/api/sessions/${encodeURIComponent(s.id)}`);
+        const d = await r.json();
+        const md = [`# ${s.title}\n`]
+          .concat((d.messages || []).map((m) => `### ${m.role.toUpperCase()}\n\n${m.content}\n`))
+          .join("\n---\n\n");
+        const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `${s.title.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 40) || "chat"}.md`;
+        a.click();
+      });
+
+      row.querySelector(".act-del").addEventListener("click", async (e) => {
+        e.stopPropagation();
+        if (!confirm(`Hapus riwayat "${s.title}"?`)) return;
+        await fetch(`/api/sessions/${encodeURIComponent(s.id)}`, { method: "DELETE" });
+        loadSessions();
+      });
+
+      box.appendChild(row);
     }
   } catch (err) {
     box.textContent = `Error: ${err.message}`;
@@ -726,20 +845,23 @@ function bindForms() {
       attachments: attachmentsToSend
     };
 
-    showThinking();
+    cancelledCurrentTurn = false;
+    setBusy(true);
 
     if (wsSocket && wsSocket.readyState === WebSocket.OPEN) {
       wsSocket.send(JSON.stringify(payload));
       return;
     }
 
+    activeAbortController = new AbortController();
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        signal: activeAbortController.signal
       });
-      hideThinking();
+      setBusy(false);
       if (!res.ok) {
         appendChat("system", friendlyError(await res.text()));
       } else {
@@ -747,16 +869,19 @@ function bindForms() {
         appendChat(
           "assistant",
           data.reply,
-          `${data.provider}/${data.model}${data.tool_steps ? ` • ${data.tool_steps} tool step(s)` : ""}`
+          `${data.provider}/${data.model}${data.tool_steps ? ` • ${data.tool_steps} tool step(s)` : ""}`,
+          true
         );
         loadSessions();
         loadArtifacts();
       }
     } catch (err) {
-      hideThinking();
-      appendChat("system", friendlyError(err.message));
+      setBusy(false);
+      if (err.name !== "AbortError") {
+        appendChat("system", friendlyError(err.message));
+      }
     } finally {
-      $("btn-send").disabled = false;
+      activeAbortController = null;
     }
   });
 
