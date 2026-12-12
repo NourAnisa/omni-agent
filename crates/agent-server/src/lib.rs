@@ -27,6 +27,7 @@ const APP_JS: &str = include_str!("../../../ui/app.js");
 const MANIFEST_JSON: &str = include_str!("../../../ui/manifest.webmanifest");
 const SW_JS: &str = include_str!("../../../ui/sw.js");
 const LOGO_PNG: &[u8] = include_bytes!("../../../assets/logo.png");
+const LOGO_ICO: &[u8] = include_bytes!("../../../assets/logo.ico");
 
 #[derive(Debug, Clone, Serialize)]
 struct CompanionNode {
@@ -227,6 +228,10 @@ async fn ui_js() -> impl IntoResponse {
 
 async fn ui_logo() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "image/png")], LOGO_PNG)
+}
+
+async fn ui_favicon() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "image/x-icon")], LOGO_ICO)
 }
 
 async fn ui_manifest() -> impl IntoResponse {
@@ -1242,6 +1247,7 @@ pub async fn build_router(
         .route("/manifest.webmanifest", get(ui_manifest))
         .route("/sw.js", get(ui_sw))
         .route("/logo.png", get(ui_logo))
+        .route("/favicon.ico", get(ui_favicon))
         .route("/health", get(health_handler))
         .route(
             "/api/providers",

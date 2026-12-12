@@ -32,6 +32,14 @@ struct Args {
 
 fn open_desktop_app_window(url: &str) {
     let app_arg = format!("--app={url}");
+    let profile_dir = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join(".omni-agent")
+        .join("app-profile");
+    let _ = std::fs::create_dir_all(&profile_dir);
+    let profile_arg = format!("--user-data-dir={}", profile_dir.display());
 
     #[cfg(target_os = "windows")]
     {
@@ -44,7 +52,13 @@ fn open_desktop_app_window(url: &str) {
         ];
         for bin in candidates {
             if Command::new(bin)
-                .args([&app_arg, "--window-size=1360,860"])
+                .args([
+                    &app_arg,
+                    &profile_arg,
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--window-size=1360,860",
+                ])
                 .spawn()
                 .is_ok()
             {
@@ -57,7 +71,7 @@ fn open_desktop_app_window(url: &str) {
     #[cfg(target_os = "macos")]
     {
         let _ = Command::new("open")
-            .args(["-na", "Google Chrome", "--args", &app_arg])
+            .args(["-na", "Google Chrome", "--args", &app_arg, &profile_arg])
             .spawn()
             .or_else(|_| Command::new("open").arg(url).spawn());
     }
@@ -71,7 +85,11 @@ fn open_desktop_app_window(url: &str) {
             "brave-browser",
         ];
         for bin in candidates {
-            if Command::new(bin).arg(&app_arg).spawn().is_ok() {
+            if Command::new(bin)
+                .args([&app_arg, &profile_arg, "--class=OmniAgent"])
+                .spawn()
+                .is_ok()
+            {
                 return;
             }
         }
