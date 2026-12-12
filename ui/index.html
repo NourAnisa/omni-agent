@@ -42,10 +42,16 @@
 
       <div class="sidebar-section">
         <div class="section-label">
-          <span>WORKSPACE FILES</span>
-          <button id="btn-reload-files" class="icon-btn" title="Refresh files">↻</button>
+          <span>PROJECTS</span>
+          <button id="btn-add-folder" class="icon-btn" title="Buka / Tambah Folder Proyek">+</button>
         </div>
-        <div id="file-tree" class="file-tree">Memuat file...</div>
+        <div id="project-list" class="file-tree" style="max-height:110px;margin-bottom:10px">Memuat folder...</div>
+
+        <div class="section-label">
+          <span>CONVERSATIONS</span>
+          <button id="btn-reload-sessions" class="icon-btn" title="Muat ulang riwayat chat">↻</button>
+        </div>
+        <div id="session-list" class="file-tree">Memuat riwayat...</div>
       </div>
 
       <div class="sidebar-bottom">
@@ -168,8 +174,8 @@
             <button type="button" class="preset-card" data-name="local_9router" data-url="http://127.0.0.1:20128/v1" data-key="local" data-native="true">
               <strong>🚀 9Router Lokal</strong><span>127.0.0.1:20128/v1</span>
             </button>
-            <button type="button" class="preset-card" data-name="local_bansos" data-url="http://127.0.0.1:3000/v1" data-key="bansos" data-native="false">
-              <strong>🎁 Bansos Router Lokal</strong><span>127.0.0.1:3000/v1</span>
+            <button type="button" class="preset-card" data-name="local_bansos" data-url="http://127.0.0.1:17070/v1" data-key="bansos" data-native="false">
+              <strong>🎁 Bansos Router Lokal</strong><span>127.0.0.1:17070/v1</span>
             </button>
             <button type="button" class="preset-card" data-name="ollama" data-url="http://127.0.0.1:11434/v1" data-key="ollama" data-native="true">
               <strong>🦙 Ollama Lokal</strong><span>127.0.0.1:11434/v1</span>

@@ -15,7 +15,7 @@ timeout_secs = 90
 native_tools = true
 
 [providers.local_bansos]
-base_url = "http://127.0.0.1:3000/v1"
+base_url = "http://127.0.0.1:17070/v1"
 api_key = "bansos"
 timeout_secs = 90
 native_tools = false

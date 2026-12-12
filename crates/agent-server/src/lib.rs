@@ -38,7 +38,8 @@ struct CompanionNode {
 
 struct AppState {
     config_path: PathBuf,
-    workspace_dir: PathBuf,
+    workspace_dir: Mutex<PathBuf>,
+    recent_folders: Mutex<Vec<String>>,
     memory_root: Option<PathBuf>,
     config: Mutex<AgentConfig>,
     session: Arc<Mutex<AgentSession>>,
@@ -126,6 +127,11 @@ struct PairNodeRequest {
     name: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct WorkspaceChangeRequest {
+    path: String,
+}
+
 fn default_timeout() -> u64 {
     90
 }
@@ -202,6 +208,7 @@ async fn ui_sw() -> impl IntoResponse {
 async fn health_handler(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
     let cfg = state.config.lock().await;
     let sess = state.session.lock().await;
+    let ws_dir = state.workspace_dir.lock().await.clone();
     let mut providers: Vec<String> = cfg.providers.keys().cloned().collect();
     providers.sort();
 
@@ -209,7 +216,7 @@ async fn health_handler(State(state): State<Arc<AppState>>) -> Json<HealthRespon
         status: "ok",
         version: env!("CARGO_PKG_VERSION"),
         role: sess.role.to_string(),
-        workspace_dir: state.workspace_dir.display().to_string(),
+        workspace_dir: ws_dir.display().to_string(),
         config_path: state.config_path.display().to_string(),
         providers,
         telegram_enabled: cfg.channels.telegram.enabled,
@@ -309,7 +316,8 @@ async fn upsert_provider_handler(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let current_role = { state.session.lock().await.role };
-    let fresh = AgentSession::new(cfg.clone(), state.workspace_dir.clone(), None, current_role)
+    let ws_dir = state.workspace_dir.lock().await.clone();
+    let fresh = AgentSession::new(cfg.clone(), ws_dir, state.memory_root.clone(), current_role)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     *state.session.lock().await = fresh;
 
@@ -331,7 +339,8 @@ async fn update_role_handler(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let current_role = { state.session.lock().await.role };
-    let fresh = AgentSession::new(cfg.clone(), state.workspace_dir.clone(), None, current_role)
+    let ws_dir = state.workspace_dir.lock().await.clone();
+    let fresh = AgentSession::new(cfg.clone(), ws_dir, state.memory_root.clone(), current_role)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     *state.session.lock().await = fresh;
 
@@ -343,8 +352,9 @@ async fn update_role_handler(
 }
 
 async fn list_files_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let ws_dir = state.workspace_dir.lock().await.clone();
     let mut files = Vec::new();
-    collect_files(&state.workspace_dir, &state.workspace_dir, &mut files, 150);
+    collect_files(&ws_dir, &ws_dir, &mut files, 150);
     Json(serde_json::json!({ "files": files }))
 }
 
@@ -383,8 +393,9 @@ async fn read_file_handler(
     State(state): State<Arc<AppState>>,
     Query(q): Query<FileQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let candidate = state.workspace_dir.join(&q.path);
-    let canon_root = fs::canonicalize(&state.workspace_dir)
+    let ws_dir = state.workspace_dir.lock().await.clone();
+    let candidate = ws_dir.join(&q.path);
+    let canon_root = fs::canonicalize(&ws_dir)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let canon_file = fs::canonicalize(&candidate)
         .map_err(|_| (StatusCode::NOT_FOUND, "File not found".into()))?;
@@ -410,7 +421,8 @@ async fn exec_handler(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ExecRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let ws = LocalWorkspace::new(state.workspace_dir.clone());
+    let ws_dir = state.workspace_dir.lock().await.clone();
+    let ws = LocalWorkspace::new(ws_dir);
     let out = ws
         .exec(&req.command)
         .await
@@ -427,7 +439,8 @@ async fn swarm_handler(
     Json(req): Json<SwarmRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     let cfg = state.config.lock().await.clone();
-    let orchestrator = SwarmOrchestrator::new(cfg, state.workspace_dir.clone(), None);
+    let ws_dir = state.workspace_dir.lock().await.clone();
+    let orchestrator = SwarmOrchestrator::new(cfg, ws_dir, None);
     let reports = orchestrator
         .run_parallel(&req.goal, req.tasks, req.worktrees)
         .await
@@ -513,34 +526,158 @@ async fn artifacts_handler(State(state): State<Arc<AppState>>) -> Json<serde_jso
 async fn list_sessions_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     let sess = state.session.lock().await;
     let sessions_dir = sess.memory().root().join("sessions");
-    let mut ids = Vec::new();
+    let mut items: Vec<(u128, serde_json::Value)> = Vec::new();
+
     if let Ok(entries) = fs::read_dir(&sessions_dir) {
         for entry in entries.flatten() {
-            if entry.path().is_dir() {
-                ids.push(entry.file_name().to_string_lossy().to_string());
+            let p = entry.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let id = entry.file_name().to_string_lossy().to_string();
+            let transcript = p.join("transcript.jsonl");
+            let modified = fs::metadata(&transcript)
+                .and_then(|m| m.modified())
+                .and_then(|t| {
+                    t.duration_since(std::time::UNIX_EPOCH)
+                        .map_err(std::io::Error::other)
+                })
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+
+            let mut title = format!("Chat {}", &id[..id.len().min(8)]);
+            let mut msg_count = 0usize;
+            if let Ok(raw) = fs::read_to_string(&transcript) {
+                for line in raw.lines() {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                        let role = v.get("role").and_then(|r| r.as_str()).unwrap_or("");
+                        if role == "user" || role == "assistant" {
+                            msg_count += 1;
+                        }
+                        if role == "user" && title.starts_with("Chat ") {
+                            if let Some(txt) = v.get("content").and_then(|c| c.as_str()) {
+                                let clean: String =
+                                    txt.replace('\n', " ").trim().chars().take(42).collect();
+                                if !clean.is_empty() {
+                                    title = clean;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if msg_count > 0 || id == sess.session_id {
+                items.push((
+                    modified,
+                    serde_json::json!({
+                        "id": id,
+                        "title": title,
+                        "messages": msg_count
+                    }),
+                ));
             }
         }
     }
-    ids.sort();
-    ids.reverse();
+
+    items.sort_by(|a, b| b.0.cmp(&a.0));
+    let sessions: Vec<serde_json::Value> = items.into_iter().take(30).map(|(_, v)| v).collect();
+
     Json(serde_json::json!({
         "active_session_id": sess.session_id,
-        "sessions": ids,
+        "sessions": sessions,
     }))
+}
+
+async fn get_session_history_handler(
+    State(state): State<Arc<AppState>>,
+    AxumPath(session_id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if session_id.contains("..") || session_id.contains('/') || session_id.contains('\\') {
+        return Err((StatusCode::BAD_REQUEST, "Invalid session id".into()));
+    }
+    let sess = state.session.lock().await;
+    let transcript = sess
+        .memory()
+        .root()
+        .join("sessions")
+        .join(&session_id)
+        .join("transcript.jsonl");
+    let raw = fs::read_to_string(&transcript)
+        .map_err(|_| (StatusCode::NOT_FOUND, "Session transcript not found".into()))?;
+
+    let mut messages = Vec::new();
+    for line in raw.lines() {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+            let role = v.get("role").and_then(|r| r.as_str()).unwrap_or("");
+            if role == "user" || role == "assistant" {
+                let content = v.get("content").and_then(|c| c.as_str()).unwrap_or("");
+                if !content.trim().is_empty() {
+                    messages.push(serde_json::json!({
+                        "role": role,
+                        "content": content
+                    }));
+                }
+            }
+        }
+    }
+
+    Ok(Json(serde_json::json!({
+        "session_id": session_id,
+        "messages": messages
+    })))
+}
+
+async fn get_workspace_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let current = state.workspace_dir.lock().await.display().to_string();
+    let folders = state.recent_folders.lock().await.clone();
+    Json(serde_json::json!({
+        "current": current,
+        "folders": folders
+    }))
+}
+
+async fn change_workspace_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<WorkspaceChangeRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let target = PathBuf::from(req.path.trim());
+    if !target.exists() || !target.is_dir() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("Folder tidak ditemukan: {}", target.display()),
+        ));
+    }
+    let display = target.display().to_string();
+    *state.workspace_dir.lock().await = target.clone();
+    {
+        let mut rec = state.recent_folders.lock().await;
+        if !rec.contains(&display) {
+            rec.insert(0, display.clone());
+            rec.truncate(10);
+        }
+    }
+
+    let cfg = state.config.lock().await.clone();
+    let current_role = { state.session.lock().await.role };
+    let fresh = AgentSession::new(cfg, target, state.memory_root.clone(), current_role)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    *state.session.lock().await = fresh;
+
+    Ok(Json(serde_json::json!({
+        "changed": true,
+        "current": display
+    })))
 }
 
 async fn new_session_handler(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     let cfg = state.config.lock().await.clone();
+    let ws_dir = state.workspace_dir.lock().await.clone();
     let current_role = { state.session.lock().await.role };
-    let mut fresh = AgentSession::new(
-        cfg.clone(),
-        state.workspace_dir.clone(),
-        state.memory_root.clone(),
-        current_role,
-    )
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let mut fresh = AgentSession::new(cfg.clone(), ws_dir, state.memory_root.clone(), current_role)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let _ = fresh.connect_mcp_servers(&cfg).await;
     let new_id = fresh.session_id.clone();
     *state.session.lock().await = fresh;
@@ -755,9 +892,11 @@ pub async fn build_router(
     let _tg_handle = spawn_telegram_poller(config.channels.telegram.clone(), session.clone());
     let _sched_handle = scheduler.spawn_background_loop(session.clone());
 
+    let initial_ws_str = workspace_dir.display().to_string();
     let state = Arc::new(AppState {
         config_path,
-        workspace_dir,
+        workspace_dir: Mutex::new(workspace_dir),
+        recent_folders: Mutex::new(vec![initial_ws_str]),
         memory_root,
         config: Mutex::new(config),
         session,
@@ -795,6 +934,11 @@ pub async fn build_router(
         .route("/api/artifacts", get(artifacts_handler))
         .route("/api/sessions", get(list_sessions_handler))
         .route("/api/sessions/new", post(new_session_handler))
+        .route("/api/sessions/:id", get(get_session_history_handler))
+        .route(
+            "/api/workspace",
+            get(get_workspace_handler).post(change_workspace_handler),
+        )
         .route("/api/nodes", get(list_nodes_handler))
         .route("/api/nodes/pair", post(pair_node_handler))
         .route("/api/chat", post(chat_handler))

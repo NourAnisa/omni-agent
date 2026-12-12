@@ -350,7 +350,7 @@ impl Default for AgentConfig {
         providers.insert(
             "local_bansos".to_string(),
             ProviderConfig {
-                base_url: "http://127.0.0.1:3000/v1".to_string(),
+                base_url: "http://127.0.0.1:17070/v1".to_string(),
                 api_key: "bansos".to_string(),
                 timeout_secs: 90,
                 native_tools: false,

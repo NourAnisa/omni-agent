@@ -15,7 +15,8 @@ async function init() {
   await Promise.all([
     loadHealth(),
     loadModels(),
-    loadFiles(),
+    loadProjects(),
+    loadSessions(),
     loadEndpoints(),
     loadMemory(),
     loadJobs(),
@@ -45,7 +46,7 @@ function connectWebSocket() {
             `${data.provider}/${data.model}${data.tool_steps ? ` • ${data.tool_steps} tool step(s)` : ""}`
           );
           $("btn-send").disabled = false;
-          loadFiles();
+          loadSessions();
           loadArtifacts();
         } else if (data.event === "error") {
           appendChat("system", friendlyError(data.error));
@@ -142,7 +143,24 @@ function bindActions() {
     switchView("settings", "Settings & Endpoints");
   });
 
-  $("btn-reload-files").addEventListener("click", loadFiles);
+  $("btn-add-folder").addEventListener("click", async () => {
+    const folderPath = prompt("Masukkan alamat folder proyek (misal: C:\\Users\\Nor Anisa\\Downloads\\bansos 9router):");
+    if (!folderPath || !folderPath.trim()) return;
+    try {
+      const res = await fetch("/api/workspace", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: folderPath.trim() })
+      });
+      if (!res.ok) throw new Error(await res.text());
+      await loadProjects();
+      await loadSessions();
+    } catch (err) {
+      alert(`Gagal membuka folder: ${err.message}`);
+    }
+  });
+
+  $("btn-reload-sessions").addEventListener("click", loadSessions);
   $("btn-refresh-models").addEventListener("click", async () => {
     await loadModels();
     await loadEndpoints();
@@ -225,37 +243,80 @@ async function loadModels() {
   } catch (_) {}
 }
 
-async function loadFiles() {
-  const tree = $("file-tree");
+async function loadProjects() {
+  const box = $("project-list");
   try {
-    const res = await fetch("/api/files");
+    const res = await fetch("/api/workspace");
     const data = await res.json();
-    const files = data.files || [];
-    tree.innerHTML = "";
-    for (const rel of files) {
+    const current = data.current || "";
+    const folders = data.folders || [];
+    box.innerHTML = "";
+    for (const f of folders) {
+      const parts = f.replace(/\\/g, "/").split("/").filter(Boolean);
+      const shortName = parts[parts.length - 1] || f;
       const item = document.createElement("div");
-      item.className = "file-item";
-      item.textContent = rel;
-      item.addEventListener("click", () => openFilePreview(rel, item));
-      tree.appendChild(item);
+      item.className = `file-item${f === current ? " selected" : ""}`;
+      item.title = f;
+      item.textContent = `📁 ${shortName}`;
+      item.addEventListener("click", async () => {
+        await fetch("/api/workspace", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path: f })
+        });
+        loadProjects();
+        loadSessions();
+      });
+      box.appendChild(item);
     }
   } catch (err) {
-    tree.textContent = `Gagal memuat file: ${err.message}`;
+    box.textContent = `Error: ${err.message}`;
   }
 }
 
-async function openFilePreview(rel, el) {
-  document.querySelectorAll(".file-item").forEach((i) => i.classList.remove("selected"));
-  el.classList.add("selected");
-  switchView("chat");
-  $("right-drawer").classList.remove("hidden");
-  $("preview-path").textContent = rel;
+async function loadSessions() {
+  const box = $("session-list");
   try {
-    const res = await fetch(`/api/file?path=${encodeURIComponent(rel)}`);
+    const res = await fetch("/api/sessions");
     const data = await res.json();
-    $("preview-code").textContent = data.content || "";
+    const activeId = data.active_session_id || "";
+    const sessions = data.sessions || [];
+    if (!sessions.length) {
+      box.textContent = "Belum ada riwayat chat.";
+      return;
+    }
+    box.innerHTML = "";
+    for (const s of sessions) {
+      const item = document.createElement("div");
+      item.className = `file-item${s.id === activeId ? " selected" : ""}`;
+      item.title = `${s.title} (${s.messages} pesan)`;
+      item.textContent = `💬 ${s.title}`;
+      item.addEventListener("click", () => openSessionHistory(s.id, s.title, item));
+      box.appendChild(item);
+    }
   } catch (err) {
-    $("preview-code").textContent = `Gagal membaca file: ${err.message}`;
+    box.textContent = `Error: ${err.message}`;
+  }
+}
+
+async function openSessionHistory(sessionId, title, el) {
+  document.querySelectorAll("#session-list .file-item").forEach((i) => i.classList.remove("selected"));
+  el.classList.add("selected");
+  switchView("chat", title);
+  try {
+    const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`);
+    const data = await res.json();
+    $("chat-messages").innerHTML = "";
+    const msgs = data.messages || [];
+    if (!msgs.length) {
+      appendChat("system", "Belum ada pesan di percakapan ini.");
+    } else {
+      for (const m of msgs) {
+        appendChat(m.role, m.content);
+      }
+    }
+  } catch (err) {
+    appendChat("system", `Gagal membuka riwayat chat: ${err.message}`);
   }
 }
 
@@ -435,7 +496,7 @@ function bindForms() {
           data.reply,
           `${data.provider}/${data.model}${data.tool_steps ? ` • ${data.tool_steps} tool step(s)` : ""}`
         );
-        loadFiles();
+        loadSessions();
         loadArtifacts();
       }
     } catch (err) {
