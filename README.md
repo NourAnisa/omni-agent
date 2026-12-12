@@ -48,6 +48,7 @@ A **local-first, modular Rust Autonomous AI Agent** combining the strongest arch
 | **Mobile (Android & iPhone / iOS)** | Run `cargo run -p agent-server --bin omni-server -- --lan`, open `http://<your-laptop-ip>:18790/` on Chrome (Android) or Safari (iPhone), and tap **Install App / Add to Home Screen** (PWA with responsive mobile bottom navigation). |
 | **Website (Self-Hosted / Cloud / Docker)** | `docker compose up -d` (exposes `http://0.0.0.0:18790/` with embedded Web UI, PWA, REST API, Webhooks & WebSocket). |
 | **Browser Extension (Chrome / Edge / Brave)** | Load `omni-agent/browser-extension/` via `chrome://extensions` → **Load unpacked** (Manifest V3 Side Panel). |
+| **Auto-Start on Boot (Windows / Linux / macOS)** | Run `Install_Autostart.bat` (Windows silent Startup) or `./install_autostart.sh` (Linux `systemd --user` / macOS `LaunchAgent`) so the local daemon is always online automatically. |
 | **Terminal CLI** | `cargo run -p agent-cli -- chat` (fast interactive REPL + `ask`, `swarm`, `provider`, `role`, `mcp`). |
 
 ### 2. Build & Test Workspace

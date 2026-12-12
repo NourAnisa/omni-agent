@@ -101,6 +101,17 @@ async fn main() -> Result<()> {
     };
     let url = format!("http://127.0.0.1:{port}/");
 
+    // If omni-server is already running in the background (e.g. via Autostart),
+    // reuse it and open the Desktop App Window immediately without port conflict.
+    if tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .is_ok()
+    {
+        println!("Omni Agent daemon already running on {url} — opening Desktop Window...");
+        open_desktop_app_window(&url);
+        return Ok(());
+    }
+
     let launch_url = url.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(450)).await;
