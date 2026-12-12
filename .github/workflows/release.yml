@@ -48,6 +48,8 @@ jobs:
           Copy-Item target/${{ matrix.target }}/release/omni.exe dist/
           Copy-Item target/${{ matrix.target }}/release/omni-server.exe dist/
           Copy-Item target/${{ matrix.target }}/release/omni-desktop.exe dist/
+          $dll = Get-ChildItem "$env:USERPROFILE\.cargo\registry\src" -Recurse -Filter "WebView2Loader.dll" | Where-Object { $_.FullName -match "x64" } | Select-Object -First 1
+          if ($dll) { Copy-Item $dll.FullName dist/WebView2Loader.dll }
           Copy-Item Start_Omni_Desktop.bat dist/
           Copy-Item Install_Autostart.bat dist/
           Copy-Item Uninstall_Autostart.bat dist/
