@@ -75,6 +75,7 @@
           <span id="page-title" class="page-title">New Conversation</span>
         </div>
         <div class="topbar-right">
+          <button id="btn-update-pill" class="safe-pill hidden" title="Versi baru tersedia di GitHub — klik untuk update otomatis">✨ Update</button>
           <span id="status-dot" class="status-pill online">● Online</span>
           <button id="btn-lang" class="icon-btn" title="Ganti Bahasa (ID / EN)">ID</button>
           <button id="btn-theme" class="icon-btn" title="Ganti Tema (Dark / Light)">🌙</button>
@@ -122,7 +123,8 @@
                 <textarea id="chat-input" rows="2" placeholder="Ask anything... (Enter untuk kirim, seret file/gambar ke sini)"></textarea>
                 <div class="composer-bar">
                   <div class="composer-left">
-                    <button type="button" id="btn-attach" class="attach-btn" title="Lampirkan file atau gambar (+)">+</button>
+                    <button type="button" id="btn-attach" class="attach-btn" title="Lampirkan file, PDF, Word, Excel, atau gambar (+)">+</button>
+                    <button type="button" id="btn-screenshot" class="attach-btn" title="1-Klik Lihat Layar Saya (Screenshot Vision)">📷</button>
                     <button type="button" id="btn-prompts" class="attach-btn" title="Prompt Favorit (⭐)">⭐</button>
                     <select id="model-picker" class="model-picker" title="Pilih Endpoint & Model AI secara langsung">
                       <option value="">✦ Auto (Sesuai Role)</option>

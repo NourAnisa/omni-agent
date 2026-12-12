@@ -59,16 +59,74 @@ fn load_native_window_icon() -> Option<tao::window::Icon> {
 }
 
 #[cfg(target_os = "windows")]
+#[derive(Debug, Clone, Copy)]
+enum UserEvent {
+    ToggleWindow,
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_global_alt_space_hotkey(proxy: tao::event_loop::EventLoopProxy<UserEvent>) {
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+    #[repr(C)]
+    struct Msg {
+        hwnd: isize,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        time: u32,
+        pt: Point,
+        lprivate: u32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn RegisterHotKey(hwnd: isize, id: i32, fs_modifiers: u32, vk: u32) -> i32;
+        fn GetMessageW(lp_msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32;
+    }
+
+    const MOD_ALT: u32 = 0x0001;
+    const MOD_NOREPEAT: u32 = 0x4000;
+    const VK_SPACE: u32 = 0x20;
+    const WM_HOTKEY: u32 = 0x0312;
+
+    std::thread::spawn(move || unsafe {
+        if RegisterHotKey(0, 1, MOD_ALT | MOD_NOREPEAT, VK_SPACE) == 0 {
+            return;
+        }
+        let mut msg = Msg {
+            hwnd: 0,
+            message: 0,
+            wparam: 0,
+            lparam: 0,
+            time: 0,
+            pt: Point { x: 0, y: 0 },
+            lprivate: 0,
+        };
+        while GetMessageW(&mut msg, 0, 0, 0) > 0 {
+            if msg.message == WM_HOTKEY && msg.wparam == 1 {
+                let _ = proxy.send_event(UserEvent::ToggleWindow);
+            }
+        }
+    });
+}
+
+#[cfg(target_os = "windows")]
 fn run_native_window(url: String) -> Result<()> {
     use tao::dpi::LogicalSize;
     use tao::event::{Event, WindowEvent};
-    use tao::event_loop::{ControlFlow, EventLoop};
+    use tao::event_loop::{ControlFlow, EventLoopBuilder};
     use tao::window::WindowBuilder;
     use wry::WebViewBuilder;
 
-    let event_loop = EventLoop::new();
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    spawn_global_alt_space_hotkey(proxy);
+
     let mut builder = WindowBuilder::new()
-        .with_title("Omni Agent — Unified Rust AI")
+        .with_title("Omni Agent — Unified Rust AI (Alt+Space)")
         .with_inner_size(LogicalSize::new(1320.0, 840.0))
         .with_min_inner_size(LogicalSize::new(760.0, 520.0));
 
@@ -81,12 +139,25 @@ fn run_native_window(url: String) -> Result<()> {
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
-        if let Event::WindowEvent {
-            event: WindowEvent::CloseRequested,
-            ..
-        } = event
-        {
-            *control_flow = ControlFlow::Exit;
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                *control_flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(UserEvent::ToggleWindow) => {
+                if window.is_minimized() || !window.is_visible() {
+                    window.set_minimized(false);
+                    window.set_visible(true);
+                    window.set_focus();
+                } else if window.is_focused() {
+                    window.set_minimized(true);
+                } else {
+                    window.set_focus();
+                }
+            }
+            _ => {}
         }
     });
 }

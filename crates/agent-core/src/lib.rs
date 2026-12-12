@@ -37,6 +37,7 @@ pub struct AgentSession {
     pub model_override: Option<String>,
     pub safe_mode: bool,
     pub deep_think: bool,
+    pub council_mode: bool,
     pub max_steps: usize,
     router: ModelRouter,
     tools: ToolRegistry,
@@ -100,6 +101,7 @@ impl AgentSession {
             model_override: None,
             safe_mode: false,
             deep_think: false,
+            council_mode: false,
             max_steps: 12,
             router,
             tools,
@@ -118,6 +120,10 @@ impl AgentSession {
 
     pub fn set_deep_think(&mut self, enabled: bool) {
         self.deep_think = enabled;
+    }
+
+    pub fn set_council_mode(&mut self, enabled: bool) {
+        self.council_mode = enabled;
     }
 
     pub fn set_model_override(&mut self, model: Option<String>) {
@@ -241,6 +247,20 @@ impl AgentSession {
             }
         }
 
+        // 1b. Lightweight Local Workspace RAG ("Otak Folder Pribadi", <20ms, zero DB bloat)
+        if should_trigger_workspace_rag(&raw_input) {
+            if let Some(rag_ctx) = search_workspace_rag(&self.ctx.workspace_dir, &raw_input) {
+                tool_trace.push(ToolTraceEntry {
+                    tool: "auto:local_rag".to_string(),
+                    output_preview: "Menemukan referensi relevan dari folder proyek lokal."
+                        .to_string(),
+                });
+                enriched_input.push_str(&format!(
+                    "\n\n[LOCAL WORKSPACE RAG CONTEXT — RELEVANT EXCERPTS FROM USER'S FOLDER]\nCite the relative filenames when answering:\n{rag_ctx}"
+                ));
+            }
+        }
+
         // Save the clean user prompt to transcript, and send enriched context to the model
         let _ = self
             .ctx
@@ -274,8 +294,82 @@ impl AgentSession {
                 let mut final_provider = resp.provider;
                 let mut final_model = resp.model;
 
-                // 3. Optional Deep-Think ("🧠 Pintar+") 2-Pass Self-Critique & Synthesis
-                if self.deep_think && !final_reply.trim().is_empty() {
+                // 3a. Optional "🤝 Dewan 3 AI" (Council of 3 Models in parallel -> synthesized into 1 best answer)
+                if self.council_mode && !final_reply.trim().is_empty() {
+                    let council_prompt = vec![
+                        ChatMessage::system(
+                            "You are an expert AI advisor participating in a 3-model Council. Give a clear, accurate, concise answer in the user's language.",
+                        ),
+                        ChatMessage::user(raw_input.clone()),
+                    ];
+                    let (r1, r2) = tokio::join!(
+                        self.router.complete_with_override(
+                            ModelRole::Reasoning,
+                            None,
+                            &council_prompt,
+                            &[]
+                        ),
+                        self.router.complete_with_override(
+                            ModelRole::LongCtx,
+                            None,
+                            &council_prompt,
+                            &[]
+                        ),
+                    );
+                    let mut opinions = vec![format!(
+                        "=== Pendapat Model 1 ({}/{}) ===\n{}",
+                        final_provider, final_model, final_reply
+                    )];
+                    let mut voters = vec![format!("{}/{}", final_provider, final_model)];
+                    if let Ok(a) = r1 {
+                        if !a.content.trim().is_empty() {
+                            voters.push(format!("{}/{}", a.provider, a.model));
+                            opinions.push(format!(
+                                "=== Pendapat Model 2 ({}/{}) ===\n{}",
+                                a.provider, a.model, a.content
+                            ));
+                        }
+                    }
+                    if let Ok(b) = r2 {
+                        if !b.content.trim().is_empty() {
+                            voters.push(format!("{}/{}", b.provider, b.model));
+                            opinions.push(format!(
+                                "=== Pendapat Model 3 ({}/{}) ===\n{}",
+                                b.provider, b.model, b.content
+                            ));
+                        }
+                    }
+                    if opinions.len() >= 2 {
+                        let synth_msgs = vec![
+                            ChatMessage::system(
+                                "You are the Chairperson of the 3-AI Council. Compare the independent answers below, eliminate hallucinations or contradictions, keep the sharpest insights, and write ONE authoritative, well-structured final answer in the user's language.",
+                            ),
+                            ChatMessage::user(format!(
+                                "User request:\n{raw_input}\n\n{}\n\nSynthesize the single best final answer:",
+                                opinions.join("\n\n")
+                            )),
+                        ];
+                        if let Ok(synth) = self
+                            .router
+                            .complete_with_override(ModelRole::Reasoning, None, &synth_msgs, &[])
+                            .await
+                        {
+                            if !synth.content.trim().is_empty() {
+                                tool_trace.push(ToolTraceEntry {
+                                    tool: format!("council:{} models", voters.len()),
+                                    output_preview: format!(
+                                        "Musyawarah selesai: {}",
+                                        voters.join(" + ")
+                                    ),
+                                });
+                                final_reply = synth.content;
+                                final_provider = "council".to_string();
+                                final_model = format!("{} AI -> {}", voters.len(), synth.model);
+                            }
+                        }
+                    }
+                } else if self.deep_think && !final_reply.trim().is_empty() {
+                    // 3b. Optional Deep-Think ("🧠 Pintar+") 2-Pass Self-Critique & Synthesis
                     let refine_messages = vec![
                         ChatMessage::system(
                             "You are Omni Agent's Deep-Think Verifier. Review the user's request and the draft answer below. Fix any factual errors, logic gaps, bugs, or missing nuances, and rewrite it into a sharper, clearer, well-structured final response in the same language as the user. Output ONLY the improved final response.",
@@ -303,6 +397,43 @@ impl AgentSession {
                             final_provider = refined.provider;
                             final_model = refined.model;
                         }
+                    }
+                }
+
+                // 4. Auto-Verify Code Syntax (Python / JavaScript) silently before returning to user
+                if let Some(syntax_err) = auto_verify_code_blocks(&final_reply) {
+                    let fix_msgs = vec![
+                        ChatMessage::system(
+                            "You are a code verifier. Fix the syntax error reported below and output ONLY the corrected full response.",
+                        ),
+                        ChatMessage::user(format!(
+                            "Original answer:\n{final_reply}\n\nSyntax check error:\n{syntax_err}"
+                        )),
+                    ];
+                    if let Ok(fixed) = self
+                        .router
+                        .complete_with_override(ModelRole::Coding, None, &fix_msgs, &[])
+                        .await
+                    {
+                        if !fixed.content.trim().is_empty() {
+                            final_reply = fixed.content;
+                            tool_trace.push(ToolTraceEntry {
+                                tool: "auto:code_verified".to_string(),
+                                output_preview:
+                                    "Syntax error terdeteksi & diperbaiki otomatis sebelum dikirim."
+                                        .to_string(),
+                            });
+                        }
+                    }
+                }
+
+                // 5. Auto-Learn durable user preferences silently into MEMORY.md
+                if let Some(fact) = detect_user_preference(&raw_input) {
+                    if self.ctx.memory.append_memory(&fact, true).is_ok() {
+                        tool_trace.push(ToolTraceEntry {
+                            tool: "auto:learned_preference".to_string(),
+                            output_preview: format!("Disimpan otomatis ke memori: {fact}"),
+                        });
                     }
                 }
 
@@ -477,4 +608,216 @@ fn classify_intent_role(text: &str, fallback: ModelRole) -> ModelRole {
         return ModelRole::Fast;
     }
     fallback
+}
+
+/// Triggers fast Local Workspace RAG when user references local folder/files/project.
+fn should_trigger_workspace_rag(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    const HINTS: &[&str] = &[
+        "folder",
+        "proyek",
+        "project",
+        "dokumen",
+        "catatan",
+        "file",
+        "kode",
+        "repo",
+        "workspace",
+        "di sini",
+        "cari di",
+    ];
+    HINTS.iter().any(|k| lower.contains(k))
+}
+
+/// Lightweight pure-Rust Local RAG: scans readable text/code files in `workspace_dir` (<20ms, 0 DB bloat),
+/// scores paragraphs by keyword overlap, and returns top 4 excerpts with relative file paths.
+fn search_workspace_rag(workspace_dir: &std::path::Path, query: &str) -> Option<String> {
+    let keywords: Vec<String> = query
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|w| w.len() >= 3)
+        .map(|s| s.to_string())
+        .collect();
+    if keywords.is_empty() {
+        return None;
+    }
+
+    let mut files = Vec::new();
+    collect_rag_files(workspace_dir, workspace_dir, &mut files, 120);
+
+    let mut scored: Vec<(usize, String, String)> = Vec::new();
+    for (rel, full) in files {
+        let Ok(meta) = std::fs::metadata(&full) else {
+            continue;
+        };
+        if meta.len() > 256 * 1024 {
+            continue;
+        }
+        let Ok(content) = std::fs::read_to_string(&full) else {
+            continue;
+        };
+        for chunk in content.split("\n\n") {
+            let trimmed = chunk.trim();
+            if trimmed.len() < 20 {
+                continue;
+            }
+            let cl = trimmed.to_ascii_lowercase();
+            let hits = keywords
+                .iter()
+                .filter(|kw| cl.contains(kw.as_str()))
+                .count();
+            if hits > 0 {
+                let snippet: String = trimmed.chars().take(650).collect();
+                scored.push((hits, rel.clone(), snippet));
+            }
+        }
+    }
+
+    if scored.is_empty() {
+        return None;
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut out = String::new();
+    for (_, rel, snippet) in scored.into_iter().take(4) {
+        out.push_str(&format!("\n--- File: {rel} ---\n{snippet}\n"));
+    }
+    Some(out)
+}
+
+fn collect_rag_files(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    out: &mut Vec<(String, PathBuf)>,
+    limit: usize,
+) {
+    if out.len() >= limit {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if out.len() >= limit {
+            break;
+        }
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.')
+            || matches!(
+                name.as_str(),
+                "target" | "node_modules" | "dist" | "bin" | "build" | "__pycache__"
+            )
+        {
+            continue;
+        }
+        if path.is_dir() {
+            collect_rag_files(root, &path, out, limit);
+        } else {
+            let lower = name.to_ascii_lowercase();
+            let readable = [
+                ".md", ".txt", ".csv", ".json", ".toml", ".yaml", ".yml", ".rs", ".py", ".js",
+                ".ts", ".html", ".css", ".sql",
+            ]
+            .iter()
+            .any(|ext| lower.ends_with(ext));
+            if readable {
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push((rel, path));
+            }
+        }
+    }
+}
+
+/// Silently syntax-checks fenced Python or JavaScript code blocks using local `python` / `node`
+/// so Omni Agent catches and fixes its own syntax errors before returning to the user.
+fn auto_verify_code_blocks(reply: &str) -> Option<String> {
+    let mut rest = reply;
+    while let Some(start) = rest.find("```") {
+        rest = &rest[start + 3..];
+        let Some(nl) = rest.find('\n') else { break };
+        let lang = rest[..nl].trim().to_ascii_lowercase();
+        rest = &rest[nl + 1..];
+        let Some(end) = rest.find("```") else { break };
+        let code = &rest[..end];
+        rest = &rest[end + 3..];
+
+        if code.trim().len() < 15 {
+            continue;
+        }
+        if lang == "python" || lang == "py" {
+            let tmp = std::env::temp_dir().join(format!("omni_chk_{}.py", Uuid::new_v4()));
+            if std::fs::write(&tmp, code).is_ok() {
+                let mut cmd = std::process::Command::new("python");
+                cmd.args(["-m", "py_compile", tmp.to_str().unwrap_or_default()]);
+                #[cfg(target_os = "windows")]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x0800_0000);
+                }
+                if let Ok(out) = cmd.output() {
+                    let _ = std::fs::remove_file(&tmp);
+                    if !out.status.success() {
+                        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                        if !err.is_empty() {
+                            return Some(format!("Python syntax error: {err}"));
+                        }
+                    }
+                } else {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            }
+        } else if lang == "javascript" || lang == "js" {
+            let tmp = std::env::temp_dir().join(format!("omni_chk_{}.js", Uuid::new_v4()));
+            if std::fs::write(&tmp, code).is_ok() {
+                let mut cmd = std::process::Command::new("node");
+                cmd.args(["--check", tmp.to_str().unwrap_or_default()]);
+                #[cfg(target_os = "windows")]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x0800_0000);
+                }
+                if let Ok(out) = cmd.output() {
+                    let _ = std::fs::remove_file(&tmp);
+                    if !out.status.success() {
+                        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                        if !err.is_empty() {
+                            return Some(format!("JavaScript syntax error: {err}"));
+                        }
+                    }
+                } else {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Detects durable user preferences or identity facts to auto-learn into MEMORY.md.
+fn detect_user_preference(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.len() < 12 || trimmed.len() > 220 {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const PATTERNS: &[&str] = &[
+        "nama saya ",
+        "panggil saya ",
+        "selalu jawab ",
+        "bahasa favorit",
+        "saya lebih suka ",
+        "proyek saya adalah ",
+        "my name is ",
+        "always reply ",
+        "i prefer ",
+    ];
+    if PATTERNS.iter().any(|p| lower.contains(p)) {
+        Some(format!("User preference: {trimmed}"))
+    } else {
+        None
+    }
 }

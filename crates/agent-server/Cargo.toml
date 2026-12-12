@@ -23,7 +23,10 @@ agent-sandbox = { path = "../agent-sandbox" }
 agent-scheduler = { path = "../agent-scheduler" }
 anyhow.workspace = true
 axum.workspace = true
+base64 = "0.22"
 clap.workspace = true
+flate2 = "1"
+futures-util = "0.3"
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -699,6 +699,20 @@ impl Tool for FetchUrlTool {
                     if let Some(kw) = extract_meta_tag(&html, "keywords") {
                         info.push_str(&format!("Keywords: {kw}\n"));
                     }
+                    // Extract full timestamped subtitle/transcript (prefers Indonesian 'id', then 'en', then first track)
+                    if let Some(cap_url) = extract_youtube_caption_url(&html) {
+                        if let Ok(cap_resp) = client.get(&cap_url).send().await {
+                            if let Ok(xml) = cap_resp.text().await {
+                                let transcript = parse_youtube_timedtext_xml(&xml);
+                                if !transcript.trim().is_empty() {
+                                    let clipped: String = transcript.chars().take(9000).collect();
+                                    info.push_str(&format!(
+                                        "\n[YouTube Full Transcript with Timestamps]\n{clipped}\n"
+                                    ));
+                                }
+                            }
+                        }
+                    }
                 }
             }
             return Ok(info);
@@ -790,6 +804,78 @@ pub fn strip_html_to_text(html: &str) -> String {
         }
     }
     out.trim().to_string()
+}
+
+/// Extracts the best available caption track URL from YouTube's watch page HTML (`captionTracks` JSON).
+fn extract_youtube_caption_url(html: &str) -> Option<String> {
+    let marker = "\"captionTracks\":[";
+    let start = html.find(marker)? + marker.len();
+    let rest = &html[start..];
+    // Find matching closing bracket of captionTracks array
+    let mut depth = 1usize;
+    let mut end_idx = None;
+    for (i, ch) in rest.char_indices() {
+        match ch {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    end_idx = Some(i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let arr_str = format!("[{}]", &rest[..end_idx?]);
+    let tracks: Vec<Value> = serde_json::from_str(&arr_str).ok()?;
+    let pick = tracks
+        .iter()
+        .find(|t| t["languageCode"].as_str() == Some("id"))
+        .or_else(|| {
+            tracks
+                .iter()
+                .find(|t| t["languageCode"].as_str() == Some("en"))
+        })
+        .or_else(|| tracks.first())?;
+    let raw_url = pick["baseUrl"].as_str()?;
+    Some(raw_url.replace("\\u0026", "&"))
+}
+
+/// Parses YouTube timedtext XML `<text start="12.5" ...>caption</text>` into `[MM:SS] caption` lines.
+fn parse_youtube_timedtext_xml(xml: &str) -> String {
+    let mut out = String::new();
+    let mut rest = xml;
+    while let Some(pos) = rest.find("<text ") {
+        rest = &rest[pos + 6..];
+        let Some(gt) = rest.find('>') else { break };
+        let attrs = &rest[..gt];
+        let start_secs: f64 = attrs
+            .split("start=\"")
+            .nth(1)
+            .and_then(|s| s.split('"').next())
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0.0);
+        rest = &rest[gt + 1..];
+        let Some(close) = rest.find("</text>") else {
+            break;
+        };
+        let caption = rest[..close]
+            .replace("&amp;", "&")
+            .replace("&#39;", "'")
+            .replace("&quot;", "\"")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace('\n', " ");
+        let trimmed = caption.trim();
+        if !trimmed.is_empty() {
+            let mins = (start_secs as u64) / 60;
+            let secs = (start_secs as u64) % 60;
+            out.push_str(&format!("[{mins:02}:{secs:02}] {trimmed}\n"));
+        }
+        rest = &rest[close + 7..];
+    }
+    out
 }
 
 #[cfg(test)]

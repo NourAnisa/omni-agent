@@ -1,3 +1,5 @@
+mod extras;
+
 use agent_core::swarm::SwarmOrchestrator;
 use agent_core::AgentSession;
 use agent_gateway::{spawn_telegram_poller, InboundMessage, OutboundReply};
@@ -8,10 +10,13 @@ use anyhow::Result;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{header, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use futures_util::stream::Stream;
 use serde::{Deserialize, Serialize};
+use std::convert::Infallible;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -72,6 +77,8 @@ struct ChatRequest {
     safe_mode: bool,
     #[serde(default)]
     deep_think: bool,
+    #[serde(default)]
+    council_mode: bool,
     page_context: Option<PageContext>,
     #[serde(default)]
     attachments: Vec<AttachmentPayload>,
@@ -1076,6 +1083,7 @@ async fn chat_handler(
     sess.set_model_override(req.model);
     sess.set_safe_mode(req.safe_mode);
     sess.set_deep_think(req.deep_think);
+    sess.set_council_mode(req.council_mode);
 
     let mut full_prompt = if let Some(ctx) = req.page_context {
         let mut block = String::from("[Browser Active Tab Context]\n");
@@ -1104,11 +1112,19 @@ async fn chat_handler(
     if !req.attachments.is_empty() {
         let mut att_block = String::from("\n\n[Attached Files]");
         for att in &req.attachments {
-            let clipped: String = att.content.chars().take(12_000).collect();
-            att_block.push_str(&format!(
-                "\n--- Attachment: {} ({}) ---\n{}\n",
-                att.name, att.kind, clipped
-            ));
+            if att.content.starts_with("data:image/") {
+                att_block.push_str(&format!(
+                    "\n--- Image Attachment: {} ---\n[IMAGE_DATA_URL:{}]\n",
+                    att.name,
+                    att.content.trim()
+                ));
+            } else {
+                let clipped: String = att.content.chars().take(18_000).collect();
+                att_block.push_str(&format!(
+                    "\n--- Attachment: {} ({}) ---\n{}\n",
+                    att.name, att.kind, clipped
+                ));
+            }
         }
         full_prompt.push_str(&att_block);
     }
@@ -1133,6 +1149,209 @@ async fn chat_handler(
         tool_trace: trace,
         reply: turn.reply,
     }))
+}
+
+/// Real-time Server-Sent Events (SSE) chat endpoint: emits live status updates,
+/// executes tools/grounding/Deep-Think, and streams the reply smoothly word-by-word.
+async fn chat_stream_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ChatRequest>,
+) -> Sse<impl Stream<Item = std::result::Result<Event, Infallible>>> {
+    let (tx, rx) = tokio::sync::mpsc::channel::<Event>(64);
+
+    tokio::spawn(async move {
+        let init_status = if req.council_mode {
+            "🤝 Dewan 3 AI aktif — 3 model sedang bermusyawarah mencari jawaban terbaik..."
+        } else if req.deep_think {
+            "🧠 Mode Pintar+ aktif — menganalisis & memverifikasi jawaban..."
+        } else if req.prompt.contains("http://") || req.prompt.contains("https://") {
+            "🌐 Membaca isi tautan / transkrip video secara langsung..."
+        } else {
+            "✦ Sedang berpikir..."
+        };
+        let _ = tx
+            .send(
+                Event::default()
+                    .event("status")
+                    .data(serde_json::json!({ "text": init_status }).to_string()),
+            )
+            .await;
+
+        let mut sess = state.session.lock().await;
+        if let Some(role_str) = req.role.as_deref() {
+            sess.set_role(parse_role(role_str));
+        }
+        sess.set_model_override(req.model);
+        sess.set_safe_mode(req.safe_mode);
+        sess.set_deep_think(req.deep_think);
+        sess.set_council_mode(req.council_mode);
+
+        let mut full_prompt = if let Some(ctx) = req.page_context {
+            let mut block = String::from("[Browser Active Tab Context]\n");
+            if let Some(title) = ctx.title {
+                block.push_str(&format!("Title: {title}\n"));
+            }
+            if let Some(url) = ctx.url {
+                block.push_str(&format!("URL: {url}\n"));
+            }
+            if let Some(sel) = ctx.selection {
+                if !sel.trim().is_empty() {
+                    block.push_str(&format!("Selected Text:\n{sel}\n"));
+                }
+            }
+            if let Some(text) = ctx.text {
+                if !text.trim().is_empty() {
+                    let snippet: String = text.chars().take(6000).collect();
+                    block.push_str(&format!("Page Content Excerpt:\n{snippet}\n"));
+                }
+            }
+            format!("{block}\n[User Request]\n{}", req.prompt)
+        } else {
+            req.prompt
+        };
+
+        if !req.attachments.is_empty() {
+            let mut att_block = String::from("\n\n[Attached Files]");
+            for att in &req.attachments {
+                if att.content.starts_with("data:image/") {
+                    att_block.push_str(&format!(
+                        "\n--- Image Attachment: {} ---\n[IMAGE_DATA_URL:{}]\n",
+                        att.name,
+                        att.content.trim()
+                    ));
+                } else {
+                    let clipped: String = att.content.chars().take(18_000).collect();
+                    att_block.push_str(&format!(
+                        "\n--- Attachment: {} ({}) ---\n{}\n",
+                        att.name, att.kind, clipped
+                    ));
+                }
+            }
+            full_prompt.push_str(&att_block);
+        }
+
+        let res = sess.send_user_message(full_prompt).await;
+        let session_id = sess.session_id.clone();
+        let role_str = sess.role.to_string();
+        drop(sess);
+
+        match res {
+            Ok(turn) => {
+                // Stream final reply in smooth small chunks for responsive word-by-word UX
+                let chars: Vec<char> = turn.reply.chars().collect();
+                let chunk_size = if chars.len() > 1600 { 24 } else { 10 };
+                for chunk in chars.chunks(chunk_size) {
+                    let piece: String = chunk.iter().collect();
+                    if tx
+                        .send(
+                            Event::default()
+                                .event("delta")
+                                .data(serde_json::json!({ "text": piece }).to_string()),
+                        )
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(12)).await;
+                }
+
+                let trace: Vec<serde_json::Value> = turn
+                    .tool_trace
+                    .into_iter()
+                    .map(|t| serde_json::json!({ "tool": t.tool, "preview": t.output_preview }))
+                    .collect();
+
+                let done_payload = serde_json::json!({
+                    "session_id": session_id,
+                    "provider": turn.provider,
+                    "model": turn.model,
+                    "role": role_str,
+                    "tool_steps": turn.tool_steps,
+                    "tool_trace": trace,
+                    "reply": turn.reply
+                });
+                let _ = tx
+                    .send(
+                        Event::default()
+                            .event("done")
+                            .data(done_payload.to_string()),
+                    )
+                    .await;
+            }
+            Err(err) => {
+                let _ = tx
+                    .send(
+                        Event::default()
+                            .event("error")
+                            .data(serde_json::json!({ "message": err.to_string() }).to_string()),
+                    )
+                    .await;
+            }
+        }
+    });
+
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|ev| (Ok(ev), rx))
+    });
+
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+#[derive(Debug, Deserialize)]
+struct ExtractDocRequest {
+    name: String,
+    data_base64: String,
+}
+
+async fn extract_doc_handler(
+    Json(req): Json<ExtractDocRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let bytes = extras::decode_base64_payload(&req.data_base64)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    let text = extras::extract_document_text(&req.name, &bytes)
+        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
+    Ok(Json(serde_json::json!({
+        "name": req.name,
+        "chars": text.len(),
+        "text": text
+    })))
+}
+
+async fn screenshot_handler() -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let data_url = tokio::task::spawn_blocking(extras::capture_screen_jpeg_data_url)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({
+        "name": "screenshot_desktop.jpg",
+        "kind": "image/jpeg",
+        "data_url": data_url
+    })))
+}
+
+async fn update_check_handler() -> Result<Json<extras::UpdateCheckInfo>, (StatusCode, String)> {
+    let info = extras::check_github_update()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    Ok(Json(info))
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateInstallRequest {
+    download_url: String,
+}
+
+async fn update_install_handler(
+    Json(req): Json<UpdateInstallRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let saved_path = extras::download_and_launch_update(&req.download_url)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    Ok(Json(serde_json::json!({
+        "launched": true,
+        "path": saved_path
+    })))
 }
 
 async fn webhook_handler(
@@ -1356,6 +1575,11 @@ pub async fn build_router(
         )
         .route("/api/prompts/:id", delete(delete_prompt_handler))
         .route("/api/chat", post(chat_handler))
+        .route("/api/chat/stream", post(chat_stream_handler))
+        .route("/api/extract-doc", post(extract_doc_handler))
+        .route("/api/screenshot", post(screenshot_handler))
+        .route("/api/update-check", get(update_check_handler))
+        .route("/api/update-install", post(update_install_handler))
         .route("/api/webhook/:channel", post(webhook_handler))
         .route("/api/jobs", get(list_jobs_handler).post(add_job_handler))
         .route("/api/dream", post(dream_handler))

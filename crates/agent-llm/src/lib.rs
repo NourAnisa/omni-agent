@@ -138,6 +138,45 @@ impl ModelRouter {
                 content.push_str(&render_fallback_tools_prompt(tools));
             }
 
+            let content_value = if !cfg.native_tools && msg.role == MessageRole::Tool {
+                json!(format!(
+                    "<tool_result name=\"{}\">\n{}\n</tool_result>",
+                    msg.name.as_deref().unwrap_or("tool"),
+                    content
+                ))
+            } else if msg.role == MessageRole::User && content.contains("[IMAGE_DATA_URL:") {
+                let mut parts: Vec<Value> = Vec::new();
+                let mut text_buf = String::new();
+                for line in content.lines() {
+                    let trimmed = line.trim();
+                    if let Some(rest) = trimmed.strip_prefix("[IMAGE_DATA_URL:") {
+                        if let Some(url) = rest.strip_suffix(']') {
+                            if !text_buf.trim().is_empty() {
+                                parts.push(json!({ "type": "text", "text": text_buf.trim() }));
+                                text_buf.clear();
+                            }
+                            parts.push(json!({
+                                "type": "image_url",
+                                "image_url": { "url": url }
+                            }));
+                            continue;
+                        }
+                    }
+                    text_buf.push_str(line);
+                    text_buf.push('\n');
+                }
+                if !text_buf.trim().is_empty() {
+                    parts.push(json!({ "type": "text", "text": text_buf.trim() }));
+                }
+                if parts.is_empty() {
+                    json!(content)
+                } else {
+                    Value::Array(parts)
+                }
+            } else {
+                json!(content)
+            };
+
             let mut obj = json!({
                 "role": match msg.role {
                     MessageRole::System => "system",
@@ -145,15 +184,7 @@ impl ModelRouter {
                     MessageRole::Assistant => "assistant",
                     MessageRole::Tool => if cfg.native_tools { "tool" } else { "user" },
                 },
-                "content": if !cfg.native_tools && msg.role == MessageRole::Tool {
-                    format!(
-                        "<tool_result name=\"{}\">\n{}\n</tool_result>",
-                        msg.name.as_deref().unwrap_or("tool"),
-                        content
-                    )
-                } else {
-                    content
-                }
+                "content": content_value
             });
 
             if cfg.native_tools {

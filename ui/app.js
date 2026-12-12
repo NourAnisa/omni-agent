@@ -6,7 +6,8 @@ let activeAbortController = null;
 let cancelledCurrentTurn = false;
 let currentLang = localStorage.getItem("omniLang") || "id";
 let safeMode = localStorage.getItem("omniSafeMode") === "true";
-let deepThinkMode = localStorage.getItem("omniDeepThink") === "true";
+// Intelligence mode: "normal" | "deep" (Pintar+ 2-pass) | "council" (Dewan 3 AI)
+let smartMode = localStorage.getItem("omniSmartMode") || "normal";
 let cachedSessions = [];
 let activeSessionIdCache = "";
 
@@ -60,6 +61,8 @@ async function init() {
   ]);
   // Re-check once after 3.5s so any background local router (Bansos/Ollama) that just finished starting appears automatically
   setTimeout(() => { loadModels().catch(() => {}); }, 3500);
+  // Check GitHub Releases for 1-click Auto-Update in background
+  setTimeout(() => { checkAppUpdate().catch(() => {}); }, 2500);
 }
 
 function connectWebSocket() {
@@ -250,6 +253,7 @@ function bindActions() {
   // File / Image attach + Drag-and-Drop
   $("btn-attach").addEventListener("click", () => $("file-attach-input").click());
   $("file-attach-input").addEventListener("change", (e) => handleFilesAdded(e.target.files));
+  $("btn-screenshot")?.addEventListener("click", captureScreenAttachment);
   const cbox = $("chat-form");
   cbox.addEventListener("dragover", (e) => {
     e.preventDefault();
@@ -301,12 +305,13 @@ function bindActions() {
     applySafeMode(safeMode);
   });
 
-  // Deep-Think (🧠 Pintar+) toggle
-  applyDeepThink(deepThinkMode);
+  // Intelligence mode 3-state cycle pill: Normal -> Pintar+ -> Dewan 3 AI
+  applySmartMode(smartMode);
   $("btn-deep-toggle")?.addEventListener("click", () => {
-    deepThinkMode = !deepThinkMode;
-    localStorage.setItem("omniDeepThink", String(deepThinkMode));
-    applyDeepThink(deepThinkMode);
+    const order = ["normal", "deep", "council"];
+    smartMode = order[(order.indexOf(smartMode) + 1) % order.length];
+    localStorage.setItem("omniSmartMode", smartMode);
+    applySmartMode(smartMode);
   });
 
   // Favorite Prompts popup (⭐)
@@ -329,11 +334,22 @@ function applySafeMode(isSafe) {
   btn.classList.toggle("turbo", !isSafe);
 }
 
-function applyDeepThink(enabled) {
+function applySmartMode(mode) {
   const btn = $("btn-deep-toggle");
   if (!btn) return;
-  btn.textContent = enabled ? "🧠 Pintar+ ON" : "🧠 Pintar+";
-  btn.classList.toggle("safe", enabled);
+  if (mode === "council") {
+    btn.textContent = "🤝 Dewan 3 AI";
+    btn.classList.add("safe");
+    btn.title = "Mode Dewan 3 AI: 3 model top bermusyawarah paralel untuk 1 jawaban paling akurat (klik untuk ganti)";
+  } else if (mode === "deep") {
+    btn.textContent = "🧠 Pintar+ ON";
+    btn.classList.add("safe");
+    btn.title = "Mode Pintar+: AI berpikir 2 tahap Draft -> Verifikasi (klik untuk ke Dewan 3 AI)";
+  } else {
+    btn.textContent = "🧠 Pintar+";
+    btn.classList.remove("safe");
+    btn.title = "Klik untuk aktifkan Mode Pintar+ (2-tahap) atau Mode Dewan 3 AI";
+  }
 }
 
 async function renderPromptsMenu() {
@@ -425,22 +441,124 @@ function setBusy(isBusy) {
   else hideThinking();
 }
 
+async function checkAppUpdate() {
+  try {
+    const res = await fetch("/api/update-check");
+    if (!res.ok) return;
+    const info = await res.json();
+    const pill = $("btn-update-pill");
+    if (!pill || !info.has_update) return;
+    pill.textContent = `✨ Update v${info.latest_version}`;
+    pill.classList.remove("hidden");
+    pill.onclick = async () => {
+      if (!info.download_url) {
+        window.open(info.release_url, "_blank");
+        return;
+      }
+      const prev = pill.textContent;
+      pill.textContent = "⏳ Mengunduh...";
+      pill.disabled = true;
+      try {
+        const r = await fetch("/api/update-install", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ download_url: info.download_url })
+        });
+        if (!r.ok) throw new Error(await r.text());
+        pill.textContent = "✓ Installer dibuka!";
+      } catch (err) {
+        pill.textContent = prev;
+        pill.disabled = false;
+        alert(`Gagal mengunduh update: ${err.message}`);
+      }
+    };
+  } catch (_) {}
+}
+
+async function captureScreenAttachment() {
+  const btn = $("btn-screenshot");
+  if (!btn) return;
+  const prev = btn.textContent;
+  btn.textContent = "⏳";
+  btn.disabled = true;
+  try {
+    const res = await fetch("/api/screenshot", { method: "POST" });
+    if (!res.ok) throw new Error(await res.text());
+    const data = await res.json();
+    pendingAttachments.push({
+      name: data.name || "screenshot_desktop.jpg",
+      kind: "image",
+      content: data.data_url
+    });
+    renderAttachments();
+    if ($("role-picker")) $("role-picker").value = "vision";
+    $("chat-input").focus();
+  } catch (err) {
+    appendChat("system", `Gagal mengambil screenshot: ${err.message}`);
+  } finally {
+    btn.textContent = prev;
+    btn.disabled = false;
+  }
+}
+
 function handleFilesAdded(fileList) {
   for (const file of Array.from(fileList || [])) {
     const reader = new FileReader();
+    const lower = file.name.toLowerCase();
     const isImage = file.type.startsWith("image/");
-    reader.onload = () => {
+    const isBinaryDoc =
+      lower.endsWith(".pdf") ||
+      lower.endsWith(".docx") ||
+      lower.endsWith(".xlsx") ||
+      lower.endsWith(".pptx");
+
+    reader.onload = async () => {
       const raw = String(reader.result || "");
-      pendingAttachments.push({
-        name: file.name,
-        kind: isImage ? "image" : "text",
-        content: isImage
-          ? `[Image attached: ${file.name}, ${Math.round(file.size / 1024)} KB, type=${file.type}]`
-          : raw.slice(0, 12000)
-      });
-      renderAttachments();
+      if (isImage) {
+        pendingAttachments.push({
+          name: file.name,
+          kind: "image",
+          content: raw
+        });
+        renderAttachments();
+        if ($("role-picker")) $("role-picker").value = "vision";
+      } else if (isBinaryDoc) {
+        const idx = pendingAttachments.length;
+        pendingAttachments.push({
+          name: `${file.name} (membaca...)`,
+          kind: "doc",
+          content: ""
+        });
+        renderAttachments();
+        try {
+          const res = await fetch("/api/extract-doc", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: file.name, data_base64: raw })
+          });
+          if (!res.ok) throw new Error(await res.text());
+          const data = await res.json();
+          pendingAttachments[idx] = {
+            name: `${file.name} (${data.chars} teks)`,
+            kind: "doc",
+            content: data.text
+          };
+        } catch (err) {
+          pendingAttachments.splice(idx, 1);
+          appendChat("system", `Gagal membaca ${file.name}: ${err.message}`);
+        }
+        renderAttachments();
+      } else {
+        pendingAttachments.push({
+          name: file.name,
+          kind: "text",
+          content: raw.slice(0, 18000)
+        });
+        renderAttachments();
+      }
     };
-    if (isImage) reader.readAsDataURL(file);
+
+    if (isImage || isBinaryDoc) reader.readAsDataURL(file);
     else reader.readAsText(file);
   }
   $("file-attach-input").value = "";
@@ -1087,45 +1205,123 @@ function bindForms() {
       role: roleToUse,
       model: explicitModel,
       safe_mode: safeMode,
-      deep_think: deepThinkMode,
+      deep_think: smartMode === "deep",
+      council_mode: smartMode === "council",
       attachments: attachmentsToSend
     };
 
     cancelledCurrentTurn = false;
     setBusy(true);
 
-    if (wsSocket && wsSocket.readyState === WebSocket.OPEN) {
-      wsSocket.send(JSON.stringify(payload));
-      return;
-    }
-
+    // Real-time SSE Streaming (kata-per-kata) with instant AbortController Stop support
     activeAbortController = new AbortController();
+    let streamBubble = null;
+    let streamBodyEl = null;
+    let streamMetaEl = null;
+    let accumulated = "";
+
+    const ensureStreamBubble = () => {
+      if (streamBubble) return;
+      hideThinking();
+      const box = $("chat-messages");
+      const hero = $("welcome-hero");
+      if (hero) hero.style.display = "none";
+      streamBubble = document.createElement("div");
+      streamBubble.className = "msg assistant";
+      streamMetaEl = document.createElement("div");
+      streamMetaEl.className = "meta";
+      streamMetaEl.textContent = "✦ Sedang mengalirkan jawaban...";
+      streamBodyEl = document.createElement("div");
+      streamBodyEl.className = "msg-body";
+      streamBubble.appendChild(streamMetaEl);
+      streamBubble.appendChild(streamBodyEl);
+      box.appendChild(streamBubble);
+    };
+
     try {
-      const res = await fetch("/api/chat", {
+      const res = await fetch("/api/chat/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
         signal: activeAbortController.signal
       });
-      setBusy(false);
-      if (!res.ok) {
+      if (!res.ok || !res.body) {
+        setBusy(false);
         appendChat("system", friendlyError(await res.text()));
-      } else {
-        const data = await res.json();
-        appendToolTrace(data.tool_trace);
-        appendChat(
-          "assistant",
-          data.reply,
-          `${data.provider}/${data.model}${data.tool_steps ? ` • ${data.tool_steps} tool step(s)` : ""}`,
-          true
-        );
-        loadSessions();
-        loadArtifacts();
+        return;
       }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buf = "";
+      let currentEvent = "message";
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop() || "";
+
+        for (const rawLine of lines) {
+          const line = rawLine.trimEnd();
+          if (line.startsWith("event:")) {
+            currentEvent = line.slice(6).trim();
+          } else if (line.startsWith("data:")) {
+            const jsonStr = line.slice(5).trim();
+            if (!jsonStr) continue;
+            let ev = null;
+            try { ev = JSON.parse(jsonStr); } catch (_) { continue; }
+
+            if (currentEvent === "status" && ev.text) {
+              const tEl = document.querySelector("#thinking-row .thinking-text");
+              if (tEl) tEl.textContent = ev.text;
+            } else if (currentEvent === "delta" && ev.text) {
+              ensureStreamBubble();
+              accumulated += ev.text;
+              streamBodyEl.innerHTML = renderMarkdown(accumulated);
+              $("chat-messages").scrollTop = $("chat-messages").scrollHeight;
+            } else if (currentEvent === "done") {
+              setBusy(false);
+              if (ev.tool_trace && ev.tool_trace.length) {
+                appendToolTrace(ev.tool_trace);
+              }
+              if (streamBubble) {
+                streamMetaEl.textContent = `${ev.provider}/${ev.model}${ev.tool_steps ? ` • ${ev.tool_steps} tool step(s)` : ""}`;
+                streamBodyEl.innerHTML = renderMarkdown(ev.reply || accumulated);
+                const actions = document.createElement("div");
+                actions.className = "msg-actions";
+                const ttsBtn = document.createElement("button");
+                ttsBtn.type = "button";
+                ttsBtn.className = "copy-btn";
+                ttsBtn.textContent = "🔊 Bacakan";
+                ttsBtn.onclick = () => speakText(ev.reply || accumulated, ttsBtn);
+                actions.appendChild(ttsBtn);
+                streamBubble.appendChild(actions);
+              } else {
+                appendChat(
+                  "assistant",
+                  ev.reply || accumulated,
+                  `${ev.provider}/${ev.model}${ev.tool_steps ? ` • ${ev.tool_steps} tool step(s)` : ""}`,
+                  true
+                );
+              }
+              loadSessions();
+              loadArtifacts();
+            } else if (currentEvent === "error") {
+              setBusy(false);
+              appendChat("system", friendlyError(ev.message || "Terjadi kesalahan."));
+            }
+          }
+        }
+      }
+      setBusy(false);
     } catch (err) {
       setBusy(false);
       if (err.name !== "AbortError") {
         appendChat("system", friendlyError(err.message));
+      } else if (streamBubble && streamMetaEl) {
+        streamMetaEl.textContent += " (dihentikan)";
       }
     } finally {
       activeAbortController = null;
