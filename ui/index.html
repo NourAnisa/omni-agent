@@ -35,6 +35,9 @@
         <button class="nav-item" data-view="automations">
           <span class="nav-icon">⏱</span><span>Automations & Hub</span>
         </button>
+        <button class="nav-item" data-view="plugins">
+          <span class="nav-icon">🧩</span><span>Plugins & Skills</span>
+        </button>
         <button class="nav-item" data-view="memory">
           <span class="nav-icon">🧠</span><span>Memory & Profile</span>
         </button>
@@ -105,12 +108,15 @@
               </div>
             </div>
 
-            <!-- Antigravity-Style Floating Composer with Direct Model Picker -->
+            <!-- Antigravity-Style Floating Composer with Attach, Model Picker & Voice -->
             <div class="composer-wrap">
               <form id="chat-form" class="composer-box">
-                <textarea id="chat-input" rows="2" placeholder="Ask anything... (Enter untuk kirim, Shift+Enter baris baru)"></textarea>
+                <div id="attachment-bar" class="attachment-bar"></div>
+                <input type="file" id="file-attach-input" multiple hidden />
+                <textarea id="chat-input" rows="2" placeholder="Ask anything... (Enter untuk kirim, seret file/gambar ke sini)"></textarea>
                 <div class="composer-bar">
                   <div class="composer-left">
+                    <button type="button" id="btn-attach" class="attach-btn" title="Lampirkan file atau gambar (+)">+</button>
                     <select id="model-picker" class="model-picker" title="Pilih Endpoint & Model AI secara langsung">
                       <option value="">✦ Auto (Sesuai Role)</option>
                     </select>
@@ -122,7 +128,10 @@
                     </select>
                     <button type="button" id="btn-open-settings-quick" class="mini-btn" title="Tambah Endpoint AI baru">+ Endpoint</button>
                   </div>
-                  <button type="submit" id="btn-send" class="send-btn" title="Kirim pesan">↑</button>
+                  <div class="composer-right">
+                    <button type="button" id="btn-voice" class="voice-btn" title="Bicara dengan Mikrofon (Bahasa Indonesia)">🎤</button>
+                    <button type="submit" id="btn-send" class="send-btn" title="Kirim pesan">↑</button>
+                  </div>
                 </div>
               </form>
             </div>
@@ -322,6 +331,58 @@
             <div class="card">
               <h3>Perangkat Terhubung</h3>
               <div id="nodes-list" class="list-stack">Belum ada perangkat.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <!-- VIEW 6: Plugins, Skills & MCP Servers -->
+      <section id="view-plugins" class="view scroll-view">
+        <div class="container">
+          <h2>🧩 Plugins, Skills & MCP Servers</h2>
+          <p class="muted">Tambahkan kemampuan baru untuk AI dengan 1 klik (MCP Server) atau simpan panduan kerja khusus (Learned Skills).</p>
+
+          <div class="preset-grid">
+            <button type="button" class="mcp-preset-card" data-name="filesystem" data-cmd="npx" data-args="-y,@modelcontextprotocol/server-filesystem,.">
+              <strong>📂 Filesystem MCP</strong><span>Akses & kelola folder lokal</span>
+            </button>
+            <button type="button" class="mcp-preset-card" data-name="github" data-cmd="npx" data-args="-y,@modelcontextprotocol/server-github">
+              <strong>🐙 GitHub MCP</strong><span>Kelola repo, PR & issues</span>
+            </button>
+            <button type="button" class="mcp-preset-card" data-name="fetch" data-cmd="uvx" data-args="mcp-server-fetch">
+              <strong>🌐 Web Fetch MCP</strong><span>Ambil & baca halaman web</span>
+            </button>
+            <button type="button" class="mcp-preset-card" data-name="sqlite" data-cmd="uvx" data-args="mcp-server-sqlite,--db-path,state.db">
+              <strong>🗄️ SQLite MCP</strong><span>Query database lokal</span>
+            </button>
+          </div>
+
+          <div class="two-col">
+            <form id="mcp-form" class="card stack">
+              <h3>Tambah MCP Plugin</h3>
+              <input id="mcp-name" type="text" placeholder="Nama Plugin (misal: filesystem)" required />
+              <input id="mcp-cmd" type="text" placeholder="Perintah (misal: npx atau uvx)" required />
+              <input id="mcp-args" type="text" placeholder="Argumen (pisahkan koma)" />
+              <button type="submit" class="btn-primary">Simpan MCP Plugin</button>
+              <div id="mcp-feedback" class="feedback"></div>
+            </form>
+
+            <form id="skill-form" class="card stack">
+              <h3>Buat Skill Baru (Hermes Style)</h3>
+              <input id="skill-name" type="text" placeholder="Nama Skill (misal: tulis-email-resmi)" required />
+              <textarea id="skill-content" rows="4" placeholder="Instruksi langkah demi langkah agar AI selalu mengingat alur kerja ini..." required></textarea>
+              <button type="submit" class="btn-primary">Simpan Skill</button>
+              <div id="skill-feedback" class="feedback"></div>
+            </form>
+          </div>
+
+          <div class="two-col">
+            <div class="card">
+              <h3>MCP Plugins Terpasang</h3>
+              <div id="mcp-list" class="list-stack">Memuat...</div>
+            </div>
+            <div class="card">
+              <h3>Skills Tersimpan (~/.omni-agent/skills/)</h3>
+              <div id="skills-list" class="list-stack">Memuat...</div>
             </div>
           </div>
         </div>

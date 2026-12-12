@@ -1,5 +1,7 @@
 const $ = (id) => document.getElementById(id);
 let wsSocket = null;
+let pendingAttachments = [];
+let speechRecognizer = null;
 
 async function init() {
   if ("serviceWorker" in navigator) {
@@ -40,6 +42,7 @@ function connectWebSocket() {
       try {
         const data = JSON.parse(ev.data);
         if (data.event === "reply") {
+          hideThinking();
           appendChat(
             "assistant",
             data.reply,
@@ -49,6 +52,7 @@ function connectWebSocket() {
           loadSessions();
           loadArtifacts();
         } else if (data.event === "error") {
+          hideThinking();
           appendChat("system", friendlyError(data.error));
           $("btn-send").disabled = false;
         }
@@ -84,6 +88,9 @@ function switchView(viewName, titleText) {
     loadJobs();
     loadNodes();
   }
+  if (viewName === "plugins") {
+    loadPlugins();
+  }
 }
 
 function bindNavigation() {
@@ -91,6 +98,7 @@ function bindNavigation() {
     chat: "New Conversation",
     swarm: "Swarm — Multi-Agent Paralel",
     automations: "Automations & Omnichannel Hub",
+    plugins: "Plugins, Skills & MCP Servers",
     memory: "Memory & Profile",
     settings: "Settings & Endpoints"
   };
@@ -193,6 +201,152 @@ function bindActions() {
       $("ep-feedback").textContent = "Preset terisi! Klik 'Simpan Endpoint' untuk mengaktifkan.";
     });
   });
+
+  document.querySelectorAll(".mcp-preset-card").forEach((card) => {
+    card.addEventListener("click", () => {
+      $("mcp-name").value = card.dataset.name || "";
+      $("mcp-cmd").value = card.dataset.cmd || "";
+      $("mcp-args").value = card.dataset.args || "";
+      $("mcp-feedback").textContent = "Preset MCP terisi! Klik 'Simpan MCP Plugin'.";
+    });
+  });
+
+  // File / Image attach + Drag-and-Drop
+  $("btn-attach").addEventListener("click", () => $("file-attach-input").click());
+  $("file-attach-input").addEventListener("change", (e) => handleFilesAdded(e.target.files));
+  const cbox = $("chat-form");
+  cbox.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    cbox.classList.add("drag-over");
+  });
+  cbox.addEventListener("dragleave", () => cbox.classList.remove("drag-over"));
+  cbox.addEventListener("drop", (e) => {
+    e.preventDefault();
+    cbox.classList.remove("drag-over");
+    if (e.dataTransfer?.files?.length) handleFilesAdded(e.dataTransfer.files);
+  });
+
+  // Voice Input (Web Speech API - Indonesian)
+  $("btn-voice").addEventListener("click", toggleVoiceInput);
+}
+
+function handleFilesAdded(fileList) {
+  for (const file of Array.from(fileList || [])) {
+    const reader = new FileReader();
+    const isImage = file.type.startsWith("image/");
+    reader.onload = () => {
+      const raw = String(reader.result || "");
+      pendingAttachments.push({
+        name: file.name,
+        kind: isImage ? "image" : "text",
+        content: isImage
+          ? `[Image attached: ${file.name}, ${Math.round(file.size / 1024)} KB, type=${file.type}]`
+          : raw.slice(0, 12000)
+      });
+      renderAttachments();
+    };
+    if (isImage) reader.readAsDataURL(file);
+    else reader.readAsText(file);
+  }
+  $("file-attach-input").value = "";
+}
+
+function renderAttachments() {
+  const bar = $("attachment-bar");
+  bar.innerHTML = "";
+  pendingAttachments.forEach((att, idx) => {
+    const chip = document.createElement("span");
+    chip.className = "att-chip";
+    chip.innerHTML = `${att.kind === "image" ? "🖼️" : "📄"} ${escapeHtml(att.name)} <button type="button" title="Hapus">×</button>`;
+    chip.querySelector("button").addEventListener("click", () => {
+      pendingAttachments.splice(idx, 1);
+      renderAttachments();
+    });
+    bar.appendChild(chip);
+  });
+}
+
+function toggleVoiceInput() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    appendChat("system", "Browser ini belum mendukung Voice Input (gunakan Chrome/Edge).");
+    return;
+  }
+  if (speechRecognizer) {
+    speechRecognizer.stop();
+    speechRecognizer = null;
+    $("btn-voice").classList.remove("recording");
+    return;
+  }
+  const rec = new SR();
+  rec.lang = "id-ID";
+  rec.interimResults = false;
+  rec.onstart = () => $("btn-voice").classList.add("recording");
+  rec.onresult = (ev) => {
+    const transcript = ev.results?.[0]?.[0]?.transcript || "";
+    if (transcript) {
+      $("chat-input").value = ($("chat-input").value + " " + transcript).trim();
+      $("chat-input").focus();
+    }
+  };
+  rec.onend = () => {
+    $("btn-voice").classList.remove("recording");
+    speechRecognizer = null;
+  };
+  rec.onerror = () => {
+    $("btn-voice").classList.remove("recording");
+    speechRecognizer = null;
+  };
+  speechRecognizer = rec;
+  rec.start();
+}
+
+function showThinking() {
+  hideThinking();
+  const el = document.createElement("div");
+  el.id = "thinking-indicator";
+  el.className = "thinking-msg";
+  el.innerHTML = `<span class="dot-pulse"></span><span>AI sedang berpikir & memproses...</span>`;
+  $("chat-messages").appendChild(el);
+  $("chat-messages").scrollTop = $("chat-messages").scrollHeight;
+}
+
+function hideThinking() {
+  const el = $("thinking-indicator");
+  if (el) el.remove();
+}
+
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function renderMarkdown(rawText) {
+  const parts = String(rawText || "").split(/```(\w*)\n?([\s\S]*?)```/g);
+  let html = "";
+  for (let i = 0; i < parts.length; i += 3) {
+    const prose = parts[i] || "";
+    if (prose) {
+      let safe = escapeHtml(prose);
+      safe = safe.replace(/^### (.+)$/gm, "<h3>$1</h3>");
+      safe = safe.replace(/^## (.+)$/gm, "<h2>$1</h2>");
+      safe = safe.replace(/^# (.+)$/gm, "<h1>$1</h1>");
+      safe = safe.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+      safe = safe.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
+      safe = safe.replace(/\n\n+/g, "</p><p>");
+      safe = safe.replace(/\n/g, "<br/>");
+      html += `<p>${safe}</p>`;
+    }
+    if (i + 2 < parts.length) {
+      const lang = escapeHtml(parts[i + 1] || "code");
+      const code = escapeHtml(parts[i + 2] || "");
+      html += `<div class="code-block"><div class="code-head"><span>${lang}</span><button type="button" class="copy-btn">Copy</button></div><pre><code>${code}</code></pre></div>`;
+    }
+  }
+  return html;
 }
 
 function appendChat(role, text, meta = "") {
@@ -207,7 +361,20 @@ function appendChat(role, text, meta = "") {
     el.appendChild(m);
   }
   const body = document.createElement("div");
-  body.textContent = text;
+  if (role === "assistant") {
+    body.className = "md-body";
+    body.innerHTML = renderMarkdown(text);
+    body.querySelectorAll(".copy-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const code = btn.closest(".code-block")?.querySelector("code")?.textContent || "";
+        navigator.clipboard?.writeText(code);
+        btn.textContent = "Copied!";
+        setTimeout(() => (btn.textContent = "Copy"), 1500);
+      });
+    });
+  } else {
+    body.textContent = text;
+  }
   el.appendChild(body);
   $("chat-messages").appendChild(el);
   $("chat-messages").scrollTop = $("chat-messages").scrollHeight;
@@ -460,6 +627,46 @@ async function loadJobs() {
   }
 }
 
+async function loadPlugins() {
+  const mcpList = $("mcp-list");
+  const skillsList = $("skills-list");
+  try {
+    const [r1, r2] = await Promise.all([fetch("/api/mcp"), fetch("/api/skills")]);
+    const d1 = await r1.json();
+    const d2 = await r2.json();
+
+    const servers = d1.mcp_servers || {};
+    const names = Object.keys(servers).sort();
+    if (!names.length) {
+      mcpList.textContent = "Belum ada MCP plugin terpasang.";
+    } else {
+      mcpList.innerHTML = "";
+      for (const n of names) {
+        const s = servers[n];
+        const row = document.createElement("div");
+        row.className = "ep-row";
+        row.innerHTML = `<div><strong>${escapeHtml(n)}</strong> — ${escapeHtml(s.command)} ${escapeHtml((s.args || []).join(" "))}</div><div>${s.enabled ? "ON" : "OFF"}</div>`;
+        mcpList.appendChild(row);
+      }
+    }
+
+    const skills = d2.skills || [];
+    if (!skills.length) {
+      skillsList.textContent = "Belum ada skill tersimpan.";
+    } else {
+      skillsList.innerHTML = "";
+      for (const sk of skills) {
+        const row = document.createElement("div");
+        row.className = "ep-row";
+        row.innerHTML = `<div><strong>${escapeHtml(sk.name)}</strong></div><div>saved</div>`;
+        skillsList.appendChild(row);
+      }
+    }
+  } catch (err) {
+    mcpList.textContent = `Error: ${err.message}`;
+  }
+}
+
 async function loadNodes() {
   const list = $("nodes-list");
   try {
@@ -508,11 +715,18 @@ function bindForms() {
       explicitModel = selectedVal;
     }
 
+    const attachmentsToSend = [...pendingAttachments];
+    pendingAttachments = [];
+    renderAttachments();
+
     const payload = {
       prompt,
       role: roleToUse,
-      model: explicitModel
+      model: explicitModel,
+      attachments: attachmentsToSend
     };
+
+    showThinking();
 
     if (wsSocket && wsSocket.readyState === WebSocket.OPEN) {
       wsSocket.send(JSON.stringify(payload));
@@ -525,6 +739,7 @@ function bindForms() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload)
       });
+      hideThinking();
       if (!res.ok) {
         appendChat("system", friendlyError(await res.text()));
       } else {
@@ -538,6 +753,7 @@ function bindForms() {
         loadArtifacts();
       }
     } catch (err) {
+      hideThinking();
       appendChat("system", friendlyError(err.message));
     } finally {
       $("btn-send").disabled = false;
@@ -680,6 +896,53 @@ function bindForms() {
       loadNodes();
     } catch (err) {
       $("node-feedback").textContent = `Error: ${err.message}`;
+    }
+  });
+
+  $("mcp-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("mcp-feedback").textContent = "Menyimpan...";
+    try {
+      const args = $("mcp-args").value.split(",").map((s) => s.trim()).filter(Boolean);
+      const res = await fetch("/api/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: $("mcp-name").value.trim(),
+          command: $("mcp-cmd").value.trim(),
+          args
+        })
+      });
+      if (!res.ok) throw new Error(await res.text());
+      $("mcp-feedback").textContent = "MCP Plugin tersimpan! Restart daemon untuk mengaktifkan tool-nya.";
+      $("mcp-name").value = "";
+      $("mcp-cmd").value = "";
+      $("mcp-args").value = "";
+      loadPlugins();
+    } catch (err) {
+      $("mcp-feedback").textContent = `Error: ${err.message}`;
+    }
+  });
+
+  $("skill-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("skill-feedback").textContent = "Menyimpan...";
+    try {
+      const res = await fetch("/api/skills", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: $("skill-name").value.trim(),
+          content: $("skill-content").value.trim()
+        })
+      });
+      if (!res.ok) throw new Error(await res.text());
+      $("skill-feedback").textContent = "Skill tersimpan di ~/.omni-agent/skills/learned/!";
+      $("skill-name").value = "";
+      $("skill-content").value = "";
+      loadPlugins();
+    } catch (err) {
+      $("skill-feedback").textContent = `Error: ${err.message}`;
     }
   });
 }

@@ -56,11 +56,20 @@ struct PageContext {
 }
 
 #[derive(Debug, Deserialize)]
+struct AttachmentPayload {
+    name: String,
+    kind: String,
+    content: String,
+}
+
+#[derive(Debug, Deserialize)]
 struct ChatRequest {
     prompt: String,
     role: Option<String>,
     model: Option<String>,
     page_context: Option<PageContext>,
+    #[serde(default)]
+    attachments: Vec<AttachmentPayload>,
 }
 
 #[derive(Debug, Serialize)]
@@ -130,6 +139,20 @@ struct PairNodeRequest {
 #[derive(Debug, Deserialize)]
 struct WorkspaceChangeRequest {
     path: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct SaveSkillRequest {
+    name: String,
+    content: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct AddMcpRequest {
+    name: String,
+    command: String,
+    #[serde(default)]
+    args: Vec<String>,
 }
 
 fn default_timeout() -> u64 {
@@ -754,6 +777,62 @@ async fn list_nodes_handler(State(state): State<Arc<AppState>>) -> Json<serde_js
     Json(serde_json::json!({ "nodes": nodes }))
 }
 
+async fn list_skills_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let sess = state.session.lock().await;
+    let skills = sess.memory().list_skills().unwrap_or_default();
+    let list: Vec<serde_json::Value> = skills
+        .into_iter()
+        .map(|(name, path)| {
+            let content = fs::read_to_string(&path).unwrap_or_default();
+            serde_json::json!({
+                "name": name,
+                "path": path.display().to_string(),
+                "preview": content.chars().take(240).collect::<String>()
+            })
+        })
+        .collect();
+    Json(serde_json::json!({ "skills": list }))
+}
+
+async fn save_skill_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<SaveSkillRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let sess = state.session.lock().await;
+    let path = sess
+        .memory()
+        .save_learned_skill(&req.name, &req.content)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(serde_json::json!({
+        "saved": true,
+        "path": path.display().to_string()
+    })))
+}
+
+async fn list_mcp_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let cfg = state.config.lock().await;
+    Json(serde_json::json!({ "mcp_servers": cfg.mcp_servers }))
+}
+
+async fn add_mcp_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<AddMcpRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let mut cfg = state.config.lock().await;
+    cfg.mcp_servers.insert(
+        req.name.clone(),
+        agent_proto::McpServerConfig {
+            command: req.command,
+            args: req.args,
+            env: std::collections::HashMap::new(),
+            enabled: true,
+        },
+    );
+    cfg.save(&state.config_path)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "saved": true, "name": req.name })))
+}
+
 async fn pair_node_handler(
     State(state): State<Arc<AppState>>,
     Json(req): Json<PairNodeRequest>,
@@ -779,7 +858,7 @@ async fn chat_handler(
     }
     sess.set_model_override(req.model);
 
-    let full_prompt = if let Some(ctx) = req.page_context {
+    let mut full_prompt = if let Some(ctx) = req.page_context {
         let mut block = String::from("[Browser Active Tab Context]\n");
         if let Some(title) = ctx.title {
             block.push_str(&format!("Title: {title}\n"));
@@ -802,6 +881,18 @@ async fn chat_handler(
     } else {
         req.prompt
     };
+
+    if !req.attachments.is_empty() {
+        let mut att_block = String::from("\n\n[Attached Files]");
+        for att in &req.attachments {
+            let clipped: String = att.content.chars().take(12_000).collect();
+            att_block.push_str(&format!(
+                "\n--- Attachment: {} ({}) ---\n{}\n",
+                att.name, att.kind, clipped
+            ));
+        }
+        full_prompt.push_str(&att_block);
+    }
 
     let turn = sess
         .send_user_message(full_prompt)
@@ -897,7 +988,18 @@ async fn handle_ws_connection(mut socket: WebSocket, state: Arc<AppState>) {
                         sess.set_role(parse_role(r));
                     }
                     sess.set_model_override(req.model);
-                    req.prompt
+                    let mut p = req.prompt;
+                    if !req.attachments.is_empty() {
+                        p.push_str("\n\n[Attached Files]");
+                        for att in &req.attachments {
+                            let clipped: String = att.content.chars().take(12_000).collect();
+                            p.push_str(&format!(
+                                "\n--- Attachment: {} ({}) ---\n{}\n",
+                                att.name, att.kind, clipped
+                            ));
+                        }
+                    }
+                    p
                 }
                 Err(_) => text,
             };
@@ -1002,6 +1104,11 @@ pub async fn build_router(
         )
         .route("/api/nodes", get(list_nodes_handler))
         .route("/api/nodes/pair", post(pair_node_handler))
+        .route(
+            "/api/skills",
+            get(list_skills_handler).post(save_skill_handler),
+        )
+        .route("/api/mcp", get(list_mcp_handler).post(add_mcp_handler))
         .route("/api/chat", post(chat_handler))
         .route("/api/webhook/:channel", post(webhook_handler))
         .route("/api/jobs", get(list_jobs_handler).post(add_job_handler))
