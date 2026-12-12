@@ -295,7 +295,12 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
     let mut seen = std::collections::HashSet::new();
 
     let mut prov_names: Vec<String> = cfg.providers.keys().cloned().collect();
-    prov_names.sort();
+    prov_names.sort_by_key(|name| match name.as_str() {
+        "local_bansos" => (0, name.clone()),
+        "local_9router" => (1, name.clone()),
+        "free_llm7" => (3, name.clone()),
+        _ => (2, name.clone()),
+    });
     for name in &prov_names {
         let Some(p) = cfg.providers.get(name) else {
             continue;

@@ -57,6 +57,8 @@ async function init() {
     loadArtifacts(),
     loadNodes()
   ]);
+  // Re-check once after 3.5s so any background local router (Bansos/Ollama) that just finished starting appears automatically
+  setTimeout(() => { loadModels().catch(() => {}); }, 3500);
 }
 
 function connectWebSocket() {
