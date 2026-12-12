@@ -3,14 +3,13 @@ use agent_server::run_server;
 use anyhow::{Context, Result};
 use clap::Parser;
 use std::path::PathBuf;
-use std::process::Command;
 use std::time::Duration;
 
 #[derive(Parser)]
 #[command(
     name = "omni-desktop",
     version,
-    about = "Omni Agent Desktop — Launches the local Rust daemon and opens the native App-mode Desktop Window (OpenHands + Antigravity style)"
+    about = "Omni Agent Desktop — Lightweight Native Rust Desktop App (WebView2, no Edge/Chrome browser process)"
 )]
 struct Args {
     /// Path to config.toml (defaults to ~/.omni-agent/config.toml)
@@ -30,75 +29,97 @@ struct Args {
     lan: bool,
 }
 
-fn open_desktop_app_window(url: &str) {
-    let app_arg = format!("--app={url}");
-    let profile_dir = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join(".omni-agent")
-        .join("app-profile");
-    let _ = std::fs::create_dir_all(&profile_dir);
-    let profile_arg = format!("--user-data-dir={}", profile_dir.display());
+#[cfg(target_os = "windows")]
+const LOGO_PNG: &[u8] = include_bytes!("../../../assets/logo.png");
 
-    #[cfg(target_os = "windows")]
-    {
-        let candidates = [
-            "msedge",
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-            "chrome",
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        ];
-        for bin in candidates {
-            if Command::new(bin)
-                .args([
-                    &app_arg,
-                    &profile_arg,
-                    "--no-first-run",
-                    "--no-default-browser-check",
-                    "--window-size=1360,860",
-                ])
-                .spawn()
-                .is_ok()
-            {
-                return;
+#[cfg(target_os = "windows")]
+fn load_native_window_icon() -> Option<tao::window::Icon> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(LOGO_PNG));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let bytes = &buf[..info.buffer_size()];
+
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => bytes.to_vec(),
+        png::ColorType::Rgb => {
+            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+            for chunk in bytes.chunks_exact(3) {
+                out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
             }
+            out
         }
-        let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+        _ => return None,
+    };
+
+    tao::window::Icon::from_rgba(rgba, info.width, info.height).ok()
+}
+
+#[cfg(target_os = "windows")]
+fn run_native_window(url: String) -> Result<()> {
+    use tao::dpi::LogicalSize;
+    use tao::event::{Event, WindowEvent};
+    use tao::event_loop::{ControlFlow, EventLoop};
+    use tao::window::WindowBuilder;
+    use wry::WebViewBuilder;
+
+    let event_loop = EventLoop::new();
+    let mut builder = WindowBuilder::new()
+        .with_title("Omni Agent — Unified Rust AI")
+        .with_inner_size(LogicalSize::new(1320.0, 840.0))
+        .with_min_inner_size(LogicalSize::new(760.0, 520.0));
+
+    if let Some(icon) = load_native_window_icon() {
+        builder = builder.with_window_icon(Some(icon));
     }
 
+    let window = builder.build(&event_loop)?;
+    let _webview = WebViewBuilder::new().with_url(&url).build(&window)?;
+
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        if let Event::WindowEvent {
+            event: WindowEvent::CloseRequested,
+            ..
+        } = event
+        {
+            *control_flow = ControlFlow::Exit;
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn open_unix_window(url: &str) {
+    let app_arg = format!("--app={url}");
     #[cfg(target_os = "macos")]
     {
-        let _ = Command::new("open")
-            .args(["-na", "Google Chrome", "--args", &app_arg, &profile_arg])
+        let _ = std::process::Command::new("open")
+            .args(["-na", "Google Chrome", "--args", &app_arg])
             .spawn()
-            .or_else(|_| Command::new("open").arg(url).spawn());
+            .or_else(|_| std::process::Command::new("open").arg(url).spawn());
     }
-
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let candidates = [
+        for bin in [
             "google-chrome",
             "chromium",
             "chromium-browser",
             "brave-browser",
-        ];
-        for bin in candidates {
-            if Command::new(bin)
-                .args([&app_arg, &profile_arg, "--class=OmniAgent"])
+        ] {
+            if std::process::Command::new(bin)
+                .arg(&app_arg)
                 .spawn()
                 .is_ok()
             {
                 return;
             }
         }
-        let _ = Command::new("xdg-open").arg(url).spawn();
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
     }
 }
 
-#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -119,23 +140,45 @@ async fn main() -> Result<()> {
     };
     let url = format!("http://127.0.0.1:{port}/");
 
-    // If omni-server is already running in the background (e.g. via Autostart),
-    // reuse it and open the Desktop App Window immediately without port conflict.
-    if tokio::net::TcpStream::connect(("127.0.0.1", port))
-        .await
-        .is_ok()
-    {
-        println!("Omni Agent daemon already running on {url} — opening Desktop Window...");
-        open_desktop_app_window(&url);
-        return Ok(());
-    }
+    // Start local Rust server on a lightweight 2-thread background Tokio runtime
+    // unless a daemon is already listening on this port.
+    let server_url = url.clone();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("failed to build Tokio runtime");
 
-    let launch_url = url.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(450)).await;
-        println!("Opening Omni Agent Desktop Window -> {launch_url}");
-        open_desktop_app_window(&launch_url);
+        rt.block_on(async move {
+            if tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .is_ok()
+            {
+                println!("Reusing active Omni Agent daemon on {server_url}");
+                return;
+            }
+            if let Err(err) = run_server(config, config_path, workspace_dir, &host, port).await {
+                eprintln!("Omni server error: {err}");
+            }
+        });
     });
 
-    run_server(config, config_path, workspace_dir, &host, port).await
+    // Brief wait so localhost HTTP server is bound before WebView loads
+    std::thread::sleep(Duration::from_millis(350));
+
+    #[cfg(target_os = "windows")]
+    {
+        println!("Opening Native Rust WebView2 Window -> {url}");
+        run_native_window(url)?;
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        open_unix_window(&url);
+        loop {
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    }
 }
