@@ -316,9 +316,85 @@ textarea { resize: vertical; }
 .kv { display: flex; justify-content: space-between; align-items: center; font-size: 12px; padding: 6px 0; border-bottom: 1px solid var(--border); }
 .artifacts-list { padding: 12px; font-size: 12.5px; color: var(--muted); }
 
+/* Beginner / Simple Mode (default) vs Pro Mode */
+body.mode-simple .pro-only { display: none !important; }
+body.mode-simple .workspace-grid { grid-template-columns: 1fr; }
+body.mode-simple .chat-pane { max-width: 860px; width: 100%; margin: 0 auto; border-right: none; }
+
+.btn-mode {
+  background: rgba(217, 93, 43, 0.16);
+  color: var(--accent-bright);
+  border: 1px solid rgba(217, 93, 43, 0.45);
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-mode:hover { background: var(--accent); color: #fff; }
+
+.welcome-hero {
+  margin: auto;
+  max-width: 680px;
+  text-align: center;
+  padding: 24px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.welcome-logo { width: 64px; height: 64px; border-radius: 16px; object-fit: cover; }
+.welcome-hero h2 { margin: 0; font-size: 22px; }
+.welcome-sub { margin: 0; font-size: 13.5px; color: var(--muted); }
+.starter-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  width: 100%;
+  margin-top: 8px;
+}
+.starter-card {
+  text-align: left;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.starter-card:hover { border-color: var(--accent); background: var(--panel-alt); }
+.starter-card strong { font-size: 13px; }
+.starter-card span { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
+.welcome-tip {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px dashed var(--border);
+  padding: 10px 14px;
+  border-radius: 8px;
+}
+
+.preset-bar { display: flex; flex-wrap: wrap; gap: 8px; }
+.preset-btn {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.preset-btn:hover { border-color: var(--accent); background: rgba(217, 93, 43, 0.14); }
+
 /* Responsive Tablet & Mobile PWA Layout (Android / iPhone) */
 @media (max-width: 960px) {
-  .workspace-pill, .hint, .topbar-actions { display: none; }
+  .workspace-pill, .hint, .topbar-actions .btn-ghost { display: none; }
+  .starter-grid { grid-template-columns: 1fr; }
   .app-shell { flex-direction: column-reverse; }
   .activity-rail {
     width: 100%;

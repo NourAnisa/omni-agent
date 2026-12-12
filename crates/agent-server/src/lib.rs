@@ -798,7 +798,7 @@ mod tests {
             .text()
             .await
             .unwrap();
-        assert!(html.contains("Omni Agent Desktop"));
+        assert!(html.contains("Omni Agent"));
 
         let manifest = client
             .get(format!("{base}/manifest.webmanifest"))

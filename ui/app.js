@@ -78,16 +78,44 @@ function bindNavigation() {
 }
 
 function bindWorkspaceActions() {
+  // Simple (Beginner) vs Pro (Developer) mode toggle
+  const savedMode = localStorage.getItem("omniUiMode") || "simple";
+  applyUiMode(savedMode);
+  $("btn-mode-toggle").addEventListener("click", () => {
+    const next = document.body.classList.contains("mode-simple") ? "pro" : "simple";
+    applyUiMode(next);
+    localStorage.setItem("omniUiMode", next);
+  });
+
+  // 1-Click Beginner Starter Cards
+  document.querySelectorAll(".starter-card").forEach((card) => {
+    card.addEventListener("click", () => {
+      $("chat-input").value = card.dataset.prompt;
+      $("chat-form").requestSubmit();
+    });
+  });
+
+  // 1-Click AI Endpoint Presets
+  document.querySelectorAll(".preset-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $("ep-name").value = btn.dataset.name || "";
+      $("ep-url").value = btn.dataset.url || "";
+      $("ep-key").value = btn.dataset.key || "local";
+      $("ep-native").checked = btn.dataset.native !== "false";
+      $("ep-feedback").textContent = "Preset terisi! Klik 'Simpan Koneksi' untuk menyimpan.";
+    });
+  });
+
   $("btn-reload-files").addEventListener("click", loadFiles);
   $("btn-new-session").addEventListener("click", async () => {
     try {
       const res = await fetch("/api/sessions/new", { method: "POST" });
       const data = await res.json();
       $("chat-messages").innerHTML = "";
-      appendChat("system", `Started fresh session: ${data.session_id.slice(0, 8)}`);
+      appendChat("system", `Obrolan baru dimulai (sesi ${data.session_id.slice(0, 8)}).`);
       loadArtifacts();
     } catch (err) {
-      appendChat("system", `Failed to start new session: ${err.message}`);
+      appendChat("system", `Gagal memulai sesi baru: ${err.message}`);
     }
   });
   $("btn-refresh").addEventListener("click", () => {
@@ -101,17 +129,17 @@ function bindWorkspaceActions() {
   });
 
   $("btn-dream").addEventListener("click", async () => {
-    appendChat("system", "Running background Dreaming memory curation sweep...");
+    appendChat("system", "Merangkum ingatan percakapan...");
     try {
       const res = await fetch("/api/dream", { method: "POST" });
       const data = await res.json();
       appendChat(
         "system",
-        `Dreaming complete — scanned ${data.sessions_scanned} session(s), saved ${data.highlights_saved} highlight(s): ${data.summary}`
+        `Kurasi ingatan selesai — ${data.sessions_scanned} sesi dipindai, ${data.highlights_saved} poin disimpan.`
       );
       loadMemory();
     } catch (err) {
-      appendChat("system", `Dreaming failed: ${err.message}`);
+      appendChat("system", `Gagal merangkum ingatan: ${err.message}`);
     }
   });
 
@@ -123,7 +151,15 @@ function bindWorkspaceActions() {
   });
 }
 
+function applyUiMode(mode) {
+  const isSimple = mode !== "pro";
+  document.body.classList.toggle("mode-simple", isSimple);
+  $("btn-mode-toggle").textContent = isSimple ? "✨ Mode: Pemula" : "🛠️ Mode: Pro";
+}
+
 function appendChat(role, text, meta = "") {
+  const hero = $("welcome-hero");
+  if (hero) hero.remove();
   const el = document.createElement("div");
   el.className = `msg ${role}`;
   if (meta) {
@@ -321,7 +357,7 @@ async function loadJobs() {
 
 function bindForms() {
   $("chat-input").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+    if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       $("chat-form").requestSubmit();
     }
