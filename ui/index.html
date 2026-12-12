@@ -54,6 +54,7 @@
           <span>CONVERSATIONS</span>
           <button id="btn-reload-sessions" class="icon-btn" title="Muat ulang riwayat chat">↻</button>
         </div>
+        <input id="session-search" class="session-search" type="text" placeholder="🔍 Cari chat... (Ctrl+K)" />
         <div id="session-list" class="file-tree">Memuat riwayat...</div>
       </div>
 
@@ -113,6 +114,7 @@
             <!-- Antigravity-Style Floating Composer with Attach, Model Picker & Voice -->
             <div class="composer-wrap">
               <form id="chat-form" class="composer-box">
+                <div id="slash-menu" class="slash-menu hidden"></div>
                 <div id="attachment-bar" class="attachment-bar"></div>
                 <input type="file" id="file-attach-input" multiple hidden />
                 <textarea id="chat-input" rows="2" placeholder="Ask anything... (Enter untuk kirim, seret file/gambar ke sini)"></textarea>

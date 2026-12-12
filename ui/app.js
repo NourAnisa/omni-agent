@@ -5,6 +5,33 @@ let speechRecognizer = null;
 let activeAbortController = null;
 let cancelledCurrentTurn = false;
 let currentLang = localStorage.getItem("omniLang") || "id";
+let cachedSessions = [];
+let activeSessionIdCache = "";
+
+const SLASH_COMMANDS = [
+  { cmd: "/plan", desc: "Buat rencana langkah demi langkah (plan.md)", prompt: "Buatkan rencana kerja langkah demi langkah dan simpan sebagai artifact plan.md untuk tugas berikut: " },
+  { cmd: "/ringkas", desc: "Ringkas teks atau struktur proyek ini", prompt: "Ringkas poin-poin penting dari proyek atau teks berikut secara jelas: " },
+  { cmd: "/fix", desc: "Cari & perbaiki error di proyek ini", prompt: "Periksa proyek ini, temukan penyebab error atau bug, lalu perbaiki: " },
+  { cmd: "/email", desc: "Tulis pesan / email profesional", prompt: "Bantu aku menulis pesan atau email yang sopan, rapi, dan profesional tentang: " },
+  { cmd: "/dream", desc: "Rangkum ingatan sesi ke MEMORY.md", action: "dream" },
+  { cmd: "/new", desc: "Mulai percakapan baru", action: "new" }
+];
+
+function getPinnedSet() {
+  try {
+    return new Set(JSON.parse(localStorage.getItem("omniPinnedSessions") || "[]"));
+  } catch (_) {
+    return new Set();
+  }
+}
+
+function togglePinSession(id) {
+  const set = getPinnedSet();
+  if (set.has(id)) set.delete(id);
+  else set.add(id);
+  localStorage.setItem("omniPinnedSessions", JSON.stringify([...set]));
+  renderSessionsList();
+}
 
 async function init() {
   if ("serviceWorker" in navigator) {
@@ -16,6 +43,7 @@ async function init() {
   bindNavigation();
   bindActions();
   bindForms();
+  bindSlashAndSearch();
   connectWebSocket();
   await Promise.all([
     loadHealth(),
@@ -47,6 +75,7 @@ function connectWebSocket() {
         if (cancelledCurrentTurn) return;
         if (data.event === "reply") {
           setBusy(false);
+          appendToolTrace(data.tool_trace);
           appendChat(
             "assistant",
             data.reply,
@@ -549,67 +578,162 @@ async function loadProjects() {
   }
 }
 
+function appendToolTrace(trace) {
+  if (!Array.isArray(trace) || !trace.length) return;
+  const det = document.createElement("details");
+  det.className = "tool-trace";
+  const summary = document.createElement("summary");
+  summary.textContent = `⚡ ${trace.length} aktivitas tool dijalankan (${trace.map((t) => t.tool).join(", ")}) ›`;
+  det.appendChild(summary);
+  for (const t of trace) {
+    const item = document.createElement("div");
+    item.className = "trace-item";
+    item.innerHTML = `<strong>${escapeHtml(t.tool)}</strong><pre></pre>`;
+    item.querySelector("pre").textContent = t.preview || "";
+    det.appendChild(item);
+  }
+  $("chat-messages").appendChild(det);
+}
+
+function bindSlashAndSearch() {
+  const input = $("chat-input");
+  const menu = $("slash-menu");
+  const search = $("session-search");
+
+  if (search) {
+    search.addEventListener("input", () => renderSessionsList());
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      $("sidebar").classList.remove("collapsed");
+      search?.focus();
+    }
+  });
+
+  if (input && menu) {
+    input.addEventListener("input", () => {
+      const val = input.value;
+      if (!val.startsWith("/") || val.includes(" ")) {
+        menu.classList.add("hidden");
+        return;
+      }
+      const q = val.toLowerCase();
+      const matches = SLASH_COMMANDS.filter((c) => c.cmd.startsWith(q));
+      if (!matches.length) {
+        menu.classList.add("hidden");
+        return;
+      }
+      menu.innerHTML = "";
+      for (const item of matches) {
+        const div = document.createElement("div");
+        div.className = "slash-item";
+        div.innerHTML = `<code>${item.cmd}</code><span>${item.desc}</span>`;
+        div.addEventListener("click", () => {
+          menu.classList.add("hidden");
+          if (item.action === "dream") {
+            input.value = "";
+            $("btn-dream").click();
+          } else if (item.action === "new") {
+            input.value = "";
+            $("btn-new-conv").click();
+          } else {
+            input.value = item.prompt;
+            input.focus();
+          }
+        });
+        menu.appendChild(div);
+      }
+      menu.classList.remove("hidden");
+    });
+
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") menu.classList.add("hidden");
+    });
+  }
+}
+
 async function loadSessions() {
   const box = $("session-list");
   try {
     const res = await fetch("/api/sessions");
     const data = await res.json();
-    const activeId = data.active_session_id || "";
-    const sessions = data.sessions || [];
-    if (!sessions.length) {
-      box.textContent = "Belum ada riwayat chat.";
-      return;
-    }
-    box.innerHTML = "";
-    for (const s of sessions) {
-      const row = document.createElement("div");
-      row.className = `session-row${s.id === activeId ? " selected" : ""}`;
-      row.innerHTML = `<span class="session-title" title="${escapeHtml(s.title)}">💬 ${escapeHtml(s.title)}</span>
-        <span class="session-actions">
-          <button type="button" class="sess-act-btn act-rename" title="Ganti Nama">✏️</button>
-          <button type="button" class="sess-act-btn act-export" title="Export Markdown (.md)">⬇️</button>
-          <button type="button" class="sess-act-btn act-del" title="Hapus">🗑️</button>
-        </span>`;
-
-      row.querySelector(".session-title").addEventListener("click", () => openSessionHistory(s.id, s.title, row));
-
-      row.querySelector(".act-rename").addEventListener("click", async (e) => {
-        e.stopPropagation();
-        const nextTitle = prompt("Nama baru untuk percakapan ini:", s.title);
-        if (!nextTitle || !nextTitle.trim()) return;
-        await fetch(`/api/sessions/${encodeURIComponent(s.id)}/rename`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ title: nextTitle.trim() })
-        });
-        loadSessions();
-      });
-
-      row.querySelector(".act-export").addEventListener("click", async (e) => {
-        e.stopPropagation();
-        const r = await fetch(`/api/sessions/${encodeURIComponent(s.id)}`);
-        const d = await r.json();
-        const md = [`# ${s.title}\n`]
-          .concat((d.messages || []).map((m) => `### ${m.role.toUpperCase()}\n\n${m.content}\n`))
-          .join("\n---\n\n");
-        const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = `${s.title.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 40) || "chat"}.md`;
-        a.click();
-      });
-
-      row.querySelector(".act-del").addEventListener("click", async (e) => {
-        e.stopPropagation();
-        if (!confirm(`Hapus riwayat "${s.title}"?`)) return;
-        await fetch(`/api/sessions/${encodeURIComponent(s.id)}`, { method: "DELETE" });
-        loadSessions();
-      });
-
-      box.appendChild(row);
-    }
+    activeSessionIdCache = data.active_session_id || "";
+    cachedSessions = data.sessions || [];
+    renderSessionsList();
   } catch (err) {
     box.textContent = `Error: ${err.message}`;
+  }
+}
+
+function renderSessionsList() {
+  const box = $("session-list");
+  const q = ($("session-search")?.value || "").trim().toLowerCase();
+  const pinned = getPinnedSet();
+
+  const filtered = cachedSessions
+    .filter((s) => !q || (s.title || "").toLowerCase().includes(q))
+    .sort((a, b) => Number(pinned.has(b.id)) - Number(pinned.has(a.id)));
+
+  if (!filtered.length) {
+    box.textContent = q ? "Tidak ada chat cocok." : "Belum ada riwayat chat.";
+    return;
+  }
+
+  box.innerHTML = "";
+  for (const s of filtered) {
+    const isPinned = pinned.has(s.id);
+    const row = document.createElement("div");
+    row.className = `session-row${s.id === activeSessionIdCache ? " selected" : ""}`;
+    row.innerHTML = `<span class="session-title" title="${escapeHtml(s.title)}">${isPinned ? "📌" : "💬"} ${escapeHtml(s.title)}</span>
+      <span class="session-actions">
+        <button type="button" class="sess-act-btn act-pin" title="${isPinned ? "Lepas Pin" : "Sematkan (Pin)"}">📌</button>
+        <button type="button" class="sess-act-btn act-rename" title="Ganti Nama">✏️</button>
+        <button type="button" class="sess-act-btn act-export" title="Export Markdown (.md)">⬇️</button>
+        <button type="button" class="sess-act-btn act-del" title="Hapus">🗑️</button>
+      </span>`;
+
+    row.querySelector(".session-title").addEventListener("click", () => openSessionHistory(s.id, s.title, row));
+    row.querySelector(".act-pin").addEventListener("click", (e) => {
+      e.stopPropagation();
+      togglePinSession(s.id);
+    });
+
+    row.querySelector(".act-rename").addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const nextTitle = prompt("Nama baru untuk percakapan ini:", s.title);
+      if (!nextTitle || !nextTitle.trim()) return;
+      await fetch(`/api/sessions/${encodeURIComponent(s.id)}/rename`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: nextTitle.trim() })
+      });
+      loadSessions();
+    });
+
+    row.querySelector(".act-export").addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const r = await fetch(`/api/sessions/${encodeURIComponent(s.id)}`);
+      const d = await r.json();
+      const md = [`# ${s.title}\n`]
+        .concat((d.messages || []).map((m) => `### ${m.role.toUpperCase()}\n\n${m.content}\n`))
+        .join("\n---\n\n");
+      const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `${s.title.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 40) || "chat"}.md`;
+      a.click();
+    });
+
+    row.querySelector(".act-del").addEventListener("click", async (e) => {
+      e.stopPropagation();
+      if (!confirm(`Hapus riwayat "${s.title}"?`)) return;
+      await fetch(`/api/sessions/${encodeURIComponent(s.id)}`, { method: "DELETE" });
+      loadSessions();
+    });
+
+    box.appendChild(row);
   }
 }
 
@@ -866,6 +990,7 @@ function bindForms() {
         appendChat("system", friendlyError(await res.text()));
       } else {
         const data = await res.json();
+        appendToolTrace(data.tool_trace);
         appendChat(
           "assistant",
           data.reply,

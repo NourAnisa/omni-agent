@@ -43,11 +43,18 @@ pub struct AgentSession {
 }
 
 #[derive(Debug, Clone)]
+pub struct ToolTraceEntry {
+    pub tool: String,
+    pub output_preview: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct TurnResult {
     pub provider: String,
     pub model: String,
     pub reply: String,
     pub tool_steps: usize,
+    pub tool_trace: Vec<ToolTraceEntry>,
 }
 
 impl AgentSession {
@@ -179,6 +186,7 @@ impl AgentSession {
 
         let schemas = self.tools.schemas();
         let mut tool_steps = 0;
+        let mut tool_trace = Vec::new();
 
         for step in 0..self.max_steps {
             let resp = self
@@ -205,6 +213,7 @@ impl AgentSession {
                     model: resp.model,
                     reply: resp.content,
                     tool_steps,
+                    tool_trace,
                 });
             }
 
@@ -222,6 +231,10 @@ impl AgentSession {
                         format!("ERROR: {err}")
                     }
                 };
+                tool_trace.push(ToolTraceEntry {
+                    tool: call.name.clone(),
+                    output_preview: output.chars().take(300).collect(),
+                });
                 let tool_msg = ChatMessage::tool_result(call.id, call.name, output);
                 let _ = self
                     .ctx
@@ -236,6 +249,7 @@ impl AgentSession {
             model: self.role.to_string(),
             reply: "Reached maximum tool-execution steps for this turn.".into(),
             tool_steps,
+            tool_trace,
         })
     }
 }

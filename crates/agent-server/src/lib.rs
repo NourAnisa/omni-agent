@@ -79,6 +79,7 @@ struct ChatResponse {
     model: String,
     role: String,
     tool_steps: usize,
+    tool_trace: Vec<serde_json::Value>,
     reply: String,
 }
 
@@ -951,12 +952,19 @@ async fn chat_handler(
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
 
+    let trace: Vec<serde_json::Value> = turn
+        .tool_trace
+        .into_iter()
+        .map(|t| serde_json::json!({ "tool": t.tool, "preview": t.output_preview }))
+        .collect();
+
     Ok(Json(ChatResponse {
         session_id: sess.session_id.clone(),
         provider: turn.provider,
         model: turn.model,
         role: sess.role.to_string(),
         tool_steps: turn.tool_steps,
+        tool_trace: trace,
         reply: turn.reply,
     }))
 }
@@ -1059,13 +1067,21 @@ async fn handle_ws_connection(mut socket: WebSocket, state: Arc<AppState>) {
             let reply_json = {
                 let mut sess = state.session.lock().await;
                 match sess.send_user_message(prompt).await {
-                    Ok(turn) => serde_json::json!({
-                        "event": "reply",
-                        "provider": turn.provider,
-                        "model": turn.model,
-                        "tool_steps": turn.tool_steps,
-                        "reply": turn.reply
-                    }),
+                    Ok(turn) => {
+                        let trace: Vec<serde_json::Value> = turn
+                            .tool_trace
+                            .into_iter()
+                            .map(|t| serde_json::json!({ "tool": t.tool, "preview": t.output_preview }))
+                            .collect();
+                        serde_json::json!({
+                            "event": "reply",
+                            "provider": turn.provider,
+                            "model": turn.model,
+                            "tool_steps": turn.tool_steps,
+                            "tool_trace": trace,
+                            "reply": turn.reply
+                        })
+                    }
                     Err(err) => serde_json::json!({
                         "event": "error",
                         "error": err.to_string()
