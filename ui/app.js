@@ -5,12 +5,16 @@ async function init() {
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }
+  if (window.innerWidth <= 820) {
+    $("sidebar").classList.add("collapsed");
+  }
   bindNavigation();
-  bindWorkspaceActions();
+  bindActions();
   bindForms();
   connectWebSocket();
   await Promise.all([
     loadHealth(),
+    loadModels(),
     loadFiles(),
     loadEndpoints(),
     loadMemory(),
@@ -38,13 +42,13 @@ function connectWebSocket() {
           appendChat(
             "assistant",
             data.reply,
-            `${data.provider}/${data.model} • live-ws • tool steps: ${data.tool_steps}`
+            `${data.provider}/${data.model}${data.tool_steps ? ` • ${data.tool_steps} tool step(s)` : ""}`
           );
           $("btn-send").disabled = false;
           loadFiles();
           loadArtifacts();
         } else if (data.event === "error") {
-          appendChat("system", `Error: ${data.error}`);
+          appendChat("system", friendlyError(data.error));
           $("btn-send").disabled = false;
         }
       } catch (_) {}
@@ -52,42 +56,109 @@ function connectWebSocket() {
   } catch (_) {}
 }
 
+function friendlyError(raw) {
+  const s = String(raw || "");
+  if (s.includes("tcp connect error") || s.includes("request to") || s.includes("connection refused")) {
+    return `Tidak bisa terhubung ke server AI (${s}).\n💡 Solusi: Pastikan 9Router / Bansos Router / Ollama di laptop sudah dinyalakan, atau pilih/tambah endpoint lain di menu ⚙️ Settings & Endpoints.`;
+  }
+  return `Error: ${s}`;
+}
+
+function switchView(viewName, titleText) {
+  document.querySelectorAll(".nav-item").forEach((n) => n.classList.remove("active"));
+  document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
+  const nav = document.querySelector(`.nav-item[data-view="${viewName}"]`);
+  if (nav) nav.classList.add("active");
+  const target = $(`view-${viewName}`);
+  if (target) target.classList.add("active");
+  if (titleText) $("page-title").textContent = titleText;
+  if (window.innerWidth <= 820) $("sidebar").classList.add("collapsed");
+
+  if (viewName === "settings") {
+    loadEndpoints();
+    loadModels();
+  }
+  if (viewName === "memory") loadMemory();
+  if (viewName === "automations") {
+    loadJobs();
+    loadNodes();
+  }
+}
+
 function bindNavigation() {
-  document.querySelectorAll(".rail-btn").forEach((btn) => {
+  const titles = {
+    chat: "New Conversation",
+    swarm: "Swarm — Multi-Agent Paralel",
+    automations: "Automations & Omnichannel Hub",
+    memory: "Memory & Profile",
+    settings: "Settings & Endpoints"
+  };
+
+  document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const target = btn.dataset.view;
-      document.querySelectorAll(".rail-btn").forEach((b) => b.classList.remove("active"));
-      document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
-      btn.classList.add("active");
-      $(`view-${target}`).classList.add("active");
-      if (target === "endpoints") loadEndpoints();
-      if (target === "memory") loadMemory();
-      if (target === "channels") loadJobs();
+      const v = btn.dataset.view;
+      switchView(v, titles[v] || "Omni Agent");
     });
   });
 
-  document.querySelectorAll(".ptab").forEach((tab) => {
+  $("btn-toggle-sidebar").addEventListener("click", () => {
+    $("sidebar").classList.toggle("collapsed");
+  });
+
+  $("btn-toggle-drawer").addEventListener("click", () => {
+    $("right-drawer").classList.toggle("hidden");
+  });
+
+  $("btn-close-drawer").addEventListener("click", () => {
+    $("right-drawer").classList.add("hidden");
+  });
+
+  document.querySelectorAll(".dtab").forEach((tab) => {
     tab.addEventListener("click", () => {
-      const target = tab.dataset.inspector;
-      document.querySelectorAll(".ptab").forEach((t) => t.classList.remove("active"));
-      document.querySelectorAll(".inspector-body").forEach((b) => b.classList.remove("active"));
+      const target = tab.dataset.drawer;
+      document.querySelectorAll(".dtab").forEach((t) => t.classList.remove("active"));
+      document.querySelectorAll(".drawer-body").forEach((b) => b.classList.remove("active"));
       tab.classList.add("active");
-      $(`inspector-${target}`).classList.add("active");
+      $(`drawer-${target}`).classList.add("active");
     });
   });
 }
 
-function bindWorkspaceActions() {
-  // Simple (Beginner) vs Pro (Developer) mode toggle
-  const savedMode = localStorage.getItem("omniUiMode") || "simple";
-  applyUiMode(savedMode);
-  $("btn-mode-toggle").addEventListener("click", () => {
-    const next = document.body.classList.contains("mode-simple") ? "pro" : "simple";
-    applyUiMode(next);
-    localStorage.setItem("omniUiMode", next);
+function bindActions() {
+  $("btn-new-conv").addEventListener("click", async () => {
+    switchView("chat", "New Conversation");
+    try {
+      const res = await fetch("/api/sessions/new", { method: "POST" });
+      const data = await res.json();
+      $("chat-messages").innerHTML = "";
+      appendChat("system", `Percakapan baru dimulai (${data.session_id.slice(0, 8)}).`);
+      loadArtifacts();
+    } catch (err) {
+      appendChat("system", `Gagal membuat sesi baru: ${err.message}`);
+    }
   });
 
-  // 1-Click Beginner Starter Cards
+  $("btn-open-settings-quick").addEventListener("click", () => {
+    switchView("settings", "Settings & Endpoints");
+  });
+
+  $("btn-reload-files").addEventListener("click", loadFiles);
+  $("btn-refresh-models").addEventListener("click", async () => {
+    await loadModels();
+    await loadEndpoints();
+  });
+
+  $("btn-dream").addEventListener("click", async () => {
+    try {
+      const res = await fetch("/api/dream", { method: "POST" });
+      const data = await res.json();
+      alert(`Dreaming selesai: ${data.sessions_scanned} sesi dipindai, ${data.highlights_saved} poin disimpan ke MEMORY.md.`);
+      loadMemory();
+    } catch (err) {
+      alert(`Dreaming gagal: ${err.message}`);
+    }
+  });
+
   document.querySelectorAll(".starter-card").forEach((card) => {
     card.addEventListener("click", () => {
       $("chat-input").value = card.dataset.prompt;
@@ -95,66 +166,15 @@ function bindWorkspaceActions() {
     });
   });
 
-  // 1-Click AI Endpoint Presets
-  document.querySelectorAll(".preset-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      $("ep-name").value = btn.dataset.name || "";
-      $("ep-url").value = btn.dataset.url || "";
-      $("ep-key").value = btn.dataset.key || "local";
-      $("ep-native").checked = btn.dataset.native !== "false";
-      $("ep-feedback").textContent = "Preset terisi! Klik 'Simpan Koneksi' untuk menyimpan.";
+  document.querySelectorAll(".preset-card").forEach((card) => {
+    card.addEventListener("click", () => {
+      $("ep-name").value = card.dataset.name || "";
+      $("ep-url").value = card.dataset.url || "";
+      $("ep-key").value = card.dataset.key || "";
+      $("ep-native").checked = card.dataset.native !== "false";
+      $("ep-feedback").textContent = "Preset terisi! Klik 'Simpan Endpoint' untuk mengaktifkan.";
     });
   });
-
-  $("btn-reload-files").addEventListener("click", loadFiles);
-  $("btn-new-session").addEventListener("click", async () => {
-    try {
-      const res = await fetch("/api/sessions/new", { method: "POST" });
-      const data = await res.json();
-      $("chat-messages").innerHTML = "";
-      appendChat("system", `Obrolan baru dimulai (sesi ${data.session_id.slice(0, 8)}).`);
-      loadArtifacts();
-    } catch (err) {
-      appendChat("system", `Gagal memulai sesi baru: ${err.message}`);
-    }
-  });
-  $("btn-refresh").addEventListener("click", () => {
-    loadHealth();
-    loadFiles();
-    loadEndpoints();
-    loadMemory();
-    loadJobs();
-    loadArtifacts();
-    loadNodes();
-  });
-
-  $("btn-dream").addEventListener("click", async () => {
-    appendChat("system", "Merangkum ingatan percakapan...");
-    try {
-      const res = await fetch("/api/dream", { method: "POST" });
-      const data = await res.json();
-      appendChat(
-        "system",
-        `Kurasi ingatan selesai — ${data.sessions_scanned} sesi dipindai, ${data.highlights_saved} poin disimpan.`
-      );
-      loadMemory();
-    } catch (err) {
-      appendChat("system", `Gagal merangkum ingatan: ${err.message}`);
-    }
-  });
-
-  document.querySelectorAll(".chip").forEach((chip) => {
-    chip.addEventListener("click", () => {
-      $("chat-input").value = chip.dataset.prompt;
-      $("chat-form").requestSubmit();
-    });
-  });
-}
-
-function applyUiMode(mode) {
-  const isSimple = mode !== "pro";
-  document.body.classList.toggle("mode-simple", isSimple);
-  $("btn-mode-toggle").textContent = isSimple ? "✨ Mode: Pemula" : "🛠️ Mode: Pro";
 }
 
 function appendChat(role, text, meta = "") {
@@ -179,14 +199,30 @@ async function loadHealth() {
   try {
     const res = await fetch("/health");
     const data = await res.json();
-    $("workspace-pill").textContent = data.workspace_dir || data.config_path;
-    $("daemon-status").textContent = `● Online (${data.providers.length} endpoints)`;
-    $("daemon-status").className = "status-pill online";
-    $("global-role").value = data.role || "coding";
+    $("status-dot").textContent = `● Online (${data.providers.length} endpoints)`;
+    $("status-dot").className = "status-pill online";
   } catch (_) {
-    $("daemon-status").textContent = "● Offline";
-    $("daemon-status").className = "status-pill offline";
+    $("status-dot").textContent = "● Offline";
+    $("status-dot").className = "status-pill offline";
   }
+}
+
+async function loadModels() {
+  const picker = $("model-picker");
+  const current = picker.value;
+  try {
+    const res = await fetch("/api/models");
+    const data = await res.json();
+    const models = data.models || [];
+    picker.innerHTML = `<option value="">✦ Auto (Failover Role)</option>`;
+    for (const m of models) {
+      const opt = document.createElement("option");
+      opt.value = m.spec;
+      opt.textContent = `${m.online ? "● " : "○ "}${m.provider} / ${m.model}`;
+      picker.appendChild(opt);
+    }
+    if (current) picker.value = current;
+  } catch (_) {}
 }
 
 async function loadFiles() {
@@ -204,20 +240,22 @@ async function loadFiles() {
       tree.appendChild(item);
     }
   } catch (err) {
-    tree.textContent = `Failed to load files: ${err.message}`;
+    tree.textContent = `Gagal memuat file: ${err.message}`;
   }
 }
 
 async function openFilePreview(rel, el) {
   document.querySelectorAll(".file-item").forEach((i) => i.classList.remove("selected"));
   el.classList.add("selected");
+  switchView("chat");
+  $("right-drawer").classList.remove("hidden");
   $("preview-path").textContent = rel;
   try {
     const res = await fetch(`/api/file?path=${encodeURIComponent(rel)}`);
     const data = await res.json();
     $("preview-code").textContent = data.content || "";
   } catch (err) {
-    $("preview-code").textContent = `Error reading file: ${err.message}`;
+    $("preview-code").textContent = `Gagal membaca file: ${err.message}`;
   }
 }
 
@@ -234,7 +272,7 @@ async function loadEndpoints() {
       const p = providers[name];
       const row = document.createElement("div");
       row.className = "ep-row";
-      row.innerHTML = `<div><strong>${name}</strong> — ${p.base_url}</div><div>native_tools: ${p.native_tools}</div>`;
+      row.innerHTML = `<div><strong>${name}</strong> — ${p.base_url}</div><div>tools: ${p.native_tools}</div>`;
       list.appendChild(row);
     }
 
@@ -256,7 +294,7 @@ async function loadArtifacts() {
     const data = await res.json();
     const list = data.artifacts || [];
     if (!list.length) {
-      box.textContent = "No artifacts generated in this session yet.";
+      box.textContent = "Belum ada artifact di sesi ini.";
       return;
     }
     box.innerHTML = "";
@@ -264,7 +302,7 @@ async function loadArtifacts() {
       const card = document.createElement("div");
       card.className = "card";
       card.style.marginBottom = "10px";
-      card.innerHTML = `<h3>${art.name}</h3><pre class="code-box" style="max-height:220px"></pre>`;
+      card.innerHTML = `<h3>${art.name}</h3><pre class="code-view" style="max-height:220px"></pre>`;
       card.querySelector("pre").textContent = art.content || "";
       box.appendChild(card);
     }
@@ -286,12 +324,12 @@ async function loadMemory() {
     ]) {
       const card = document.createElement("div");
       card.className = "card stack";
-      card.innerHTML = `<h3>${title}</h3><textarea rows="10" style="font-family:var(--mono);font-size:12px"></textarea><div style="display:flex;justify-content:space-between;align-items:center"><span class="feedback"></span><button type="button" class="btn-primary">Save ${title}</button></div>`;
+      card.innerHTML = `<h3>${title}</h3><textarea rows="9" style="font-family:var(--mono);font-size:12px"></textarea><div style="display:flex;justify-content:space-between;align-items:center"><span class="feedback"></span><button type="button" class="btn-primary">Simpan</button></div>`;
       const ta = card.querySelector("textarea");
       const fb = card.querySelector(".feedback");
       ta.value = content || "";
       card.querySelector("button").addEventListener("click", async () => {
-        fb.textContent = "Saving...";
+        fb.textContent = "Menyimpan...";
         try {
           const r = await fetch("/api/memory", {
             method: "POST",
@@ -299,7 +337,7 @@ async function loadMemory() {
             body: JSON.stringify({ file: title, content: ta.value })
           });
           if (!r.ok) throw new Error(await r.text());
-          fb.textContent = "Saved!";
+          fb.textContent = "Tersimpan!";
         } catch (e) {
           fb.textContent = `Error: ${e.message}`;
         }
@@ -311,28 +349,6 @@ async function loadMemory() {
   }
 }
 
-async function loadNodes() {
-  const list = $("nodes-list");
-  try {
-    const res = await fetch("/api/nodes");
-    const data = await res.json();
-    const nodes = data.nodes || [];
-    if (!nodes.length) {
-      list.textContent = "No companion nodes paired yet.";
-      return;
-    }
-    list.innerHTML = "";
-    for (const n of nodes) {
-      const row = document.createElement("div");
-      row.className = "ep-row";
-      row.innerHTML = `<div><strong>${n.name}</strong></div><div>${n.pairing_token}</div>`;
-      list.appendChild(row);
-    }
-  } catch (err) {
-    list.textContent = `Error: ${err.message}`;
-  }
-}
-
 async function loadJobs() {
   const list = $("jobs-list");
   try {
@@ -340,14 +356,36 @@ async function loadJobs() {
     const data = await res.json();
     const jobs = data.jobs || [];
     if (!jobs.length) {
-      list.textContent = "No scheduled jobs yet.";
+      list.textContent = "Belum ada jadwal otomatis.";
       return;
     }
     list.innerHTML = "";
     for (const j of jobs) {
       const row = document.createElement("div");
       row.className = "ep-row";
-      row.innerHTML = `<div><strong>${j.name}</strong> (every ${j.interval_secs}s)</div><div>runs: ${j.run_count}</div>`;
+      row.innerHTML = `<div><strong>${j.name}</strong> (tiap ${j.interval_secs}s)</div><div>runs: ${j.run_count}</div>`;
+      list.appendChild(row);
+    }
+  } catch (err) {
+    list.textContent = `Error: ${err.message}`;
+  }
+}
+
+async function loadNodes() {
+  const list = $("nodes-list");
+  try {
+    const res = await fetch("/api/nodes");
+    const data = await res.json();
+    const nodes = data.nodes || [];
+    if (!nodes.length) {
+      list.textContent = "Belum ada perangkat terhubung.";
+      return;
+    }
+    list.innerHTML = "";
+    for (const n of nodes) {
+      const row = document.createElement("div");
+      row.className = "ep-row";
+      row.innerHTML = `<div><strong>${n.name}</strong></div><div>${n.pairing_token}</div>`;
       list.appendChild(row);
     }
   } catch (err) {
@@ -371,8 +409,14 @@ function bindForms() {
     appendChat("user", prompt);
     $("btn-send").disabled = true;
 
+    const payload = {
+      prompt,
+      role: $("role-picker").value,
+      model: $("model-picker").value || null
+    };
+
     if (wsSocket && wsSocket.readyState === WebSocket.OPEN) {
-      wsSocket.send(JSON.stringify({ prompt, role: $("global-role").value }));
+      wsSocket.send(JSON.stringify(payload));
       return;
     }
 
@@ -380,22 +424,22 @@ function bindForms() {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt, role: $("global-role").value })
+        body: JSON.stringify(payload)
       });
       if (!res.ok) {
-        appendChat("system", `Error: ${await res.text()}`);
+        appendChat("system", friendlyError(await res.text()));
       } else {
         const data = await res.json();
         appendChat(
           "assistant",
           data.reply,
-          `${data.provider}/${data.model} • role: ${data.role} • tool steps: ${data.tool_steps}`
+          `${data.provider}/${data.model}${data.tool_steps ? ` • ${data.tool_steps} tool step(s)` : ""}`
         );
         loadFiles();
         loadArtifacts();
       }
     } catch (err) {
-      appendChat("system", `Request failed: ${err.message}`);
+      appendChat("system", friendlyError(err.message));
     } finally {
       $("btn-send").disabled = false;
     }
@@ -425,15 +469,12 @@ function bindForms() {
   $("swarm-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const goal = $("swarm-goal").value.trim();
-    const tasks = $("swarm-tasks")
-      .value.split("\n")
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const tasks = $("swarm-tasks").value.split("\n").map((s) => s.trim()).filter(Boolean);
     const worktrees = $("swarm-worktrees").checked;
     if (!goal || !tasks.length) return;
 
     $("btn-launch-swarm").disabled = true;
-    $("swarm-results").innerHTML = `<div class="card">Running ${tasks.length} parallel worker(s)...</div>`;
+    $("swarm-results").innerHTML = `<div class="card">Menjalankan ${tasks.length} worker paralel...</div>`;
     try {
       const res = await fetch("/api/swarm", {
         method: "POST",
@@ -445,7 +486,7 @@ function bindForms() {
       for (const r of data.reports || []) {
         const card = document.createElement("div");
         card.className = "card";
-        card.innerHTML = `<h3>${r.worker_id}${r.branch ? ` (${r.branch})` : ""}</h3><div class="msg-meta">${r.task}</div><pre class="code-box" style="max-height:240px"></pre>`;
+        card.innerHTML = `<h3>${r.worker_id}${r.branch ? ` (${r.branch})` : ""}</h3><div class="msg-meta">${r.task}</div><pre class="code-view" style="max-height:220px"></pre>`;
         card.querySelector("pre").textContent = r.error ? `ERROR: ${r.error}` : r.reply;
         $("swarm-results").appendChild(card);
       }
@@ -458,7 +499,7 @@ function bindForms() {
 
   $("endpoint-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    $("ep-feedback").textContent = "Saving...";
+    $("ep-feedback").textContent = "Menyimpan...";
     try {
       const res = await fetch("/api/providers", {
         method: "POST",
@@ -471,11 +512,10 @@ function bindForms() {
         })
       });
       if (!res.ok) throw new Error(await res.text());
-      $("ep-feedback").textContent = "Saved endpoint to ~/.omni-agent/config.toml!";
-      $("ep-name").value = "";
-      $("ep-url").value = "";
-      loadEndpoints();
-      loadHealth();
+      $("ep-feedback").textContent = "Tersimpan! Daftar model di kotak chat sudah diperbarui.";
+      await loadEndpoints();
+      await loadModels();
+      await loadHealth();
     } catch (err) {
       $("ep-feedback").textContent = `Error: ${err.message}`;
     }
@@ -483,20 +523,18 @@ function bindForms() {
 
   $("role-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    $("role-feedback").textContent = "Saving...";
+    $("role-feedback").textContent = "Menyimpan...";
     try {
-      const candidates = $("role-candidates")
-        .value.split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const candidates = $("role-candidates").value.split(",").map((s) => s.trim()).filter(Boolean);
       const res = await fetch("/api/roles", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ role: $("role-name").value, candidates })
       });
       if (!res.ok) throw new Error(await res.text());
-      $("role-feedback").textContent = "Updated role routing chain!";
+      $("role-feedback").textContent = "Urutan role tersimpan!";
       loadEndpoints();
+      loadModels();
     } catch (err) {
       $("role-feedback").textContent = `Error: ${err.message}`;
     }
@@ -504,7 +542,7 @@ function bindForms() {
 
   $("job-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    $("job-feedback").textContent = "Saving...";
+    $("job-feedback").textContent = "Menyimpan...";
     try {
       const res = await fetch("/api/jobs", {
         method: "POST",
@@ -518,7 +556,7 @@ function bindForms() {
         })
       });
       if (!res.ok) throw new Error(await res.text());
-      $("job-feedback").textContent = "Job registered!";
+      $("job-feedback").textContent = "Jadwal tersimpan!";
       $("job-name").value = "";
       $("job-prompt").value = "";
       loadJobs();
@@ -529,7 +567,7 @@ function bindForms() {
 
   $("node-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    $("node-feedback").textContent = "Pairing...";
+    $("node-feedback").textContent = "Membuat kode...";
     try {
       const res = await fetch("/api/nodes/pair", {
         method: "POST",
@@ -538,7 +576,7 @@ function bindForms() {
       });
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
-      $("node-feedback").textContent = `Paired! Token: ${data.node.pairing_token}`;
+      $("node-feedback").textContent = `Kode Pairing: ${data.node.pairing_token}`;
       $("node-name").value = "";
       loadNodes();
     } catch (err) {

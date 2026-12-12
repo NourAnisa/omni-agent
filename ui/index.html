@@ -3,306 +3,324 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#d95d2b" />
+  <meta name="theme-color" content="#0d0e11" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Omni Agent" />
-  <title>Omni Agent — Asisten AI Lokal</title>
+  <title>Omni Agent — Unified Rust AI</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/png" href="/logo.png" />
   <link rel="apple-touch-icon" href="/logo.png" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
-<body class="mode-simple">
-  <!-- Top Bar -->
-  <header class="topbar">
-    <div class="brand">
-      <img src="/logo.png" alt="Omni Agent" class="brand-logo" />
-      <div class="brand-text">
-        <span class="brand-name">Omni Agent</span>
-        <span id="workspace-pill" class="workspace-pill pro-only">Memuat folder...</span>
+<body>
+  <div class="layout">
+    <!-- Clean Antigravity-Style Left Sidebar -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand">
+          <img src="/logo.png" alt="Omni Agent" class="brand-logo" />
+          <span class="brand-name">Omni Agent</span>
+        </div>
+        <button id="btn-new-conv" class="btn-new-conv">+ New Conversation</button>
       </div>
-    </div>
 
-    <div class="topbar-center">
-      <label class="role-picker">
-        <span>Gaya AI</span>
-        <select id="global-role">
-          <option value="fast">⚡ Cepat (Chat Harian)</option>
-          <option value="coding" selected>💻 Pintar & Coding</option>
-          <option value="reasoning">🧠 Analisis Mendalam</option>
-          <option value="vision">👁️ Gambar & Visual</option>
-          <option value="long_ctx">📚 Baca Dokumen Panjang</option>
-        </select>
-      </label>
-      <div id="daemon-status" class="status-pill online">● Siap Dipakai</div>
-    </div>
+      <nav class="nav-list">
+        <button class="nav-item active" data-view="chat">
+          <span class="nav-icon">💬</span><span>Chat</span>
+        </button>
+        <button class="nav-item" data-view="swarm">
+          <span class="nav-icon">❖</span><span>Swarm</span>
+        </button>
+        <button class="nav-item" data-view="automations">
+          <span class="nav-icon">⏱</span><span>Automations & Hub</span>
+        </button>
+        <button class="nav-item" data-view="memory">
+          <span class="nav-icon">🧠</span><span>Memory & Profile</span>
+        </button>
+      </nav>
 
-    <div class="topbar-actions">
-      <button id="btn-mode-toggle" class="btn-mode" title="Beralih antara tampilan Pemula yang bersih dan Mode Pro (Developer)">✨ Mode: Pemula</button>
-      <button id="btn-new-session" class="btn-ghost" title="Mulai obrolan baru">+ Chat Baru</button>
-      <button id="btn-dream" class="btn-ghost pro-only" title="Rangkum memori percakapan otomatis">Dream Sweep</button>
-      <button id="btn-refresh" class="btn-ghost pro-only" title="Muat ulang data">Refresh</button>
-    </div>
-  </header>
+      <div class="sidebar-section">
+        <div class="section-label">
+          <span>WORKSPACE FILES</span>
+          <button id="btn-reload-files" class="icon-btn" title="Refresh files">↻</button>
+        </div>
+        <div id="file-tree" class="file-tree">Memuat file...</div>
+      </div>
 
-  <div class="app-shell">
-    <!-- Left Navigation Rail -->
-    <aside class="activity-rail">
-      <button class="rail-btn active" data-view="workspace" title="Obrolan dengan AI">
-        <span>💬</span><small>Chat</small>
-      </button>
-      <button class="rail-btn" data-view="endpoints" title="Atur Koneksi AI (9Router, Bansos, Ollama)">
-        <span>⚙️</span><small>Atur AI</small>
-      </button>
-      <button class="rail-btn pro-only" data-view="swarm" title="Jalankan Banyak AI Paralel (Swarm)">
-        <span>❖</span><small>Swarm</small>
-      </button>
-      <button class="rail-btn" data-view="memory" title="Catatan & Ingatan AI">
-        <span>🧠</span><small>Ingatan</small>
-      </button>
-      <button class="rail-btn pro-only" data-view="channels" title="Jadwal Otomatis, Telegram & HP">
-        <span>◎</span><small>Hub</small>
-      </button>
+      <div class="sidebar-bottom">
+        <button class="nav-item" data-view="settings">
+          <span class="nav-icon">⚙️</span><span>Settings & Endpoints</span>
+        </button>
+      </div>
     </aside>
 
-    <!-- VIEW 1: Chat / Agent Workspace -->
-    <main id="view-workspace" class="view active workspace-grid">
-      <!-- Left Explorer Pane (Pro Mode Only) -->
-      <section class="pane explorer-pane pro-only">
-        <div class="pane-header">
-          <span>FOLDER KERJA</span>
-          <button id="btn-reload-files" class="icon-btn" title="Muat ulang file">↻</button>
+    <!-- Main Content Area -->
+    <div class="main-area">
+      <!-- Minimal Top Bar (Antigravity Style) -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="btn-toggle-sidebar" class="icon-btn" title="Toggle Sidebar">☰</button>
+          <span id="page-title" class="page-title">New Conversation</span>
         </div>
-        <div id="file-tree" class="file-tree">Memuat daftar file...</div>
-      </section>
-
-      <!-- Center Chat Pane -->
-      <section class="pane chat-pane">
-        <div class="pane-header pro-only">
-          <span>SESI AGENT</span>
-          <div class="quick-chips">
-            <button class="chip" data-prompt="Gunakan repo_map untuk membaca struktur proyek ini dan jelaskan dengan bahasa sederhana.">Peta Proyek</button>
-            <button class="chip" data-prompt="Buatkan rencana kerja langkah demi langkah (plan.md) untuk proyek ini.">Buat Rencana</button>
-            <button class="chip" data-prompt="Cek status git dan rangkum perubahan terakhir.">Status Git</button>
-          </div>
+        <div class="topbar-right">
+          <span id="status-dot" class="status-pill online">● Online</span>
+          <button id="btn-toggle-drawer" class="icon-btn" title="Buka/Tutup Panel Kode & Terminal">◫</button>
         </div>
+      </header>
 
-        <div id="chat-messages" class="chat-messages">
-          <!-- Friendly Beginner Welcome Screen -->
-          <div id="welcome-hero" class="welcome-hero">
-            <img src="/logo.png" alt="Omni Agent" class="welcome-logo" />
-            <h2>Halo! Ada yang bisa aku bantu hari ini?</h2>
-            <p class="welcome-sub">Ketik pertanyaan apa saja di bawah, atau klik salah satu contoh cepat ini:</p>
-            <div class="starter-grid">
-              <button class="starter-card" data-prompt="Bantu aku menulis pesan atau email yang sopan dan profesional untuk klien.">
-                <strong>✍️ Tulis Pesan / Email</strong>
-                <span>Buat draft email, surat, atau caption rapi dalam hitungan detik.</span>
-              </button>
-              <button class="starter-card" data-prompt="Jelaskan cara kerja kecerdasan buatan dengan bahasa yang sangat sederhana untuk pemula.">
-                <strong>💡 Belajar Hal Baru</strong>
-                <span>Penjelasan simpel tanpa istilah teknis yang membingungkan.</span>
-              </button>
-              <button class="starter-card" data-prompt="Bantu aku menyusun daftar rencana harian yang produktif dan teratur.">
-                <strong>📋 Rencana & Ide</strong>
-                <span>Susun jadwal, ide konten, atau langkah-langkah proyekmu.</span>
-              </button>
-              <button class="starter-card" data-prompt="Bantu aku merangkum poin-poin penting dari sebuah teks panjang.">
-                <strong>📄 Ringkas Teks</strong>
-                <span>Ambil intisari cepat dari artikel, laporan, atau catatan panjang.</span>
-              </button>
+      <!-- VIEW 1: Clean Centered Chat View -->
+      <section id="view-chat" class="view active">
+        <div class="chat-layout">
+          <div class="chat-column">
+            <div id="chat-messages" class="chat-messages">
+              <div id="welcome-hero" class="welcome-hero">
+                <img src="/logo.png" alt="Omni Agent" class="welcome-logo" />
+                <h1>Ada yang bisa dibantu?</h1>
+                <p>Pilih model AI di kotak bawah atau klik salah satu contoh cepat:</p>
+                <div class="starter-grid">
+                  <button class="starter-card" data-prompt="Bantu aku menulis pesan atau email yang sopan dan profesional.">
+                    <strong>✍️ Tulis Pesan / Email</strong>
+                    <span>Buat draft rapi dan profesional dalam hitungan detik</span>
+                  </button>
+                  <button class="starter-card" data-prompt="Jelaskan topik ini dengan bahasa sederhana yang mudah dipahami pemula.">
+                    <strong>💡 Jelaskan Sederhana</strong>
+                    <span>Belajar hal baru tanpa istilah teknis yang rumit</span>
+                  </button>
+                  <button class="starter-card" data-prompt="Gunakan repo_map untuk melihat isi proyek ini dan jelaskan strukturnya.">
+                    <strong>📂 Analisis Proyek</strong>
+                    <span>Baca struktur folder & kode secara otomatis</span>
+                  </button>
+                  <button class="starter-card" data-prompt="Buatkan rencana langkah demi langkah untuk menyelesaikan tugasku hari ini.">
+                    <strong>📋 Buat Rencana</strong>
+                    <span>Susun checklist kerja yang teratur dan jelas</span>
+                  </button>
+                </div>
+              </div>
             </div>
-            <div class="welcome-tip">
-              💡 <strong>Baru pertama kali?</strong> Pastikan router AI lokal (9Router / Bansos / Ollama) sudah aktif, atau atur lewat menu <strong>⚙️ Atur AI</strong> di sebelah kiri.
+
+            <!-- Antigravity-Style Floating Composer with Direct Model Picker -->
+            <div class="composer-wrap">
+              <form id="chat-form" class="composer-box">
+                <textarea id="chat-input" rows="2" placeholder="Ask anything... (Enter untuk kirim, Shift+Enter baris baru)"></textarea>
+                <div class="composer-bar">
+                  <div class="composer-left">
+                    <select id="model-picker" class="model-picker" title="Pilih Endpoint & Model AI secara langsung">
+                      <option value="">✦ Auto (Sesuai Role)</option>
+                    </select>
+                    <select id="role-picker" class="role-select" title="Gaya / Kecepatan AI">
+                      <option value="fast">⚡ Cepat</option>
+                      <option value="coding" selected>💻 Coding</option>
+                      <option value="reasoning">🧠 Mendalam</option>
+                      <option value="vision">👁️ Visual</option>
+                    </select>
+                    <button type="button" id="btn-open-settings-quick" class="mini-btn" title="Tambah Endpoint AI baru">+ Endpoint</button>
+                  </div>
+                  <button type="submit" id="btn-send" class="send-btn" title="Kirim pesan">↑</button>
+                </div>
+              </form>
             </div>
           </div>
-        </div>
 
-        <form id="chat-form" class="chat-composer">
-          <textarea id="chat-input" rows="2" placeholder="Ketik pesan atau tugas di sini... (Tekan Enter untuk kirim, Shift+Enter baris baru)"></textarea>
-          <div class="composer-footer">
-            <span class="hint">Tekan <strong>Enter</strong> untuk kirim • <strong>Mode Pro</strong> di kanan atas untuk fitur developer</span>
-            <button type="submit" id="btn-send" class="btn-primary">Kirim Pesan</button>
-          </div>
-        </form>
-      </section>
+          <!-- Optional Right Slide-Over Drawer (Hidden by Default!) -->
+          <aside id="right-drawer" class="right-drawer hidden">
+            <div class="drawer-tabs">
+              <button class="dtab active" data-drawer="preview">Kode</button>
+              <button class="dtab" data-drawer="terminal">Terminal</button>
+              <button class="dtab" data-drawer="artifacts">Artifacts</button>
+              <button id="btn-close-drawer" class="icon-btn" title="Tutup panel">✕</button>
+            </div>
 
-      <!-- Right Inspector Pane (Pro Mode Only) -->
-      <section class="pane inspector-pane pro-only">
-        <div class="pane-tabs">
-          <button class="ptab active" data-inspector="preview">Lihat Kode</button>
-          <button class="ptab" data-inspector="terminal">Terminal</button>
-          <button class="ptab" data-inspector="artifacts">Hasil / Rencana</button>
-        </div>
+            <div id="drawer-preview" class="drawer-body active">
+              <div id="preview-path" class="drawer-sub">Klik file di sidebar kiri untuk melihat isinya</div>
+              <pre id="preview-code" class="code-view"><code>// Belum ada file dipilih.</code></pre>
+            </div>
 
-        <div id="inspector-preview" class="inspector-body active">
-          <div id="preview-path" class="preview-path">Pilih file di sebelah kiri untuk melihat isinya</div>
-          <pre id="preview-code" class="code-box"><code>// Klik file apa saja di Folder Kerja untuk melihat kodenya.</code></pre>
-        </div>
+            <div id="drawer-terminal" class="drawer-body">
+              <div id="term-output" class="term-output">Terminal lokal siap digunakan.\n</div>
+              <form id="term-form" class="term-form">
+                <span>$</span>
+                <input id="term-input" type="text" placeholder="Ketik perintah (misal: git status)..." />
+                <button type="submit" class="btn-primary">Run</button>
+              </form>
+            </div>
 
-        <div id="inspector-terminal" class="inspector-body">
-          <div id="term-output" class="term-output">Terminal lokal siap digunakan.\n</div>
-          <form id="term-form" class="term-composer">
-            <span class="term-prompt">$</span>
-            <input id="term-input" type="text" placeholder="Ketik perintah (misal: git status)..." />
-            <button type="submit" class="btn-primary">Jalankan</button>
-          </form>
-        </div>
-
-        <div id="inspector-artifacts" class="inspector-body">
-          <div class="preview-path">Dokumen & Rencana yang Dibuat AI</div>
-          <div id="artifacts-list" class="artifacts-list">Belum ada dokumen rencana di sesi ini.</div>
+            <div id="drawer-artifacts" class="drawer-body">
+              <div class="drawer-sub">Dokumen & Rencana Sesi</div>
+              <div id="artifacts-list" class="artifacts-list">Belum ada artifact di sesi ini.</div>
+            </div>
+          </aside>
         </div>
       </section>
-    </main>
 
-    <!-- VIEW 2: Pengaturan AI (1-Klik Preset untuk Pemula!) -->
-    <main id="view-endpoints" class="view single-page">
-      <div class="page-wrap">
-        <h2>⚙️ Pengaturan Koneksi AI</h2>
-        <p class="subtitle">Pilih salah satu layanan AI di bawah dengan <strong>1 klik</strong>, lalu tekan <strong>Simpan Koneksi</strong>. Tidak perlu menghafal alamat teknis!</p>
-
-        <div class="preset-bar">
-          <button type="button" class="preset-btn" data-name="local_9router" data-url="http://127.0.0.1:20128/v1" data-key="local" data-native="true">
-            🚀 9Router Lokal
-          </button>
-          <button type="button" class="preset-btn" data-name="local_bansos" data-url="http://127.0.0.1:3000/v1" data-key="bansos" data-native="false">
-            🎁 Bansos Router Lokal
-          </button>
-          <button type="button" class="preset-btn" data-name="ollama" data-url="http://127.0.0.1:11434/v1" data-key="ollama" data-native="true">
-            🦙 Ollama (AI Offline)
-          </button>
-          <button type="button" class="preset-btn" data-name="openrouter" data-url="https://openrouter.ai/api/v1" data-key="" data-native="true">
-            🌐 OpenRouter / Cloud
-          </button>
-        </div>
-
-        <div class="two-col">
-          <form id="endpoint-form" class="card stack">
-            <h3>Tambah / Ubah Koneksi AI</h3>
-            <label>
-              <span>Nama Koneksi</span>
-              <input id="ep-name" type="text" placeholder="Contoh: local_9router atau ollama" required />
-            </label>
-            <label>
-              <span>Alamat Server AI (Base URL)</span>
-              <input id="ep-url" type="text" placeholder="Contoh: http://127.0.0.1:20128/v1" required />
-            </label>
-            <label>
-              <span>Kunci Akses / API Key (isi "local" jika lokal)</span>
-              <input id="ep-key" type="text" placeholder="local" value="local" />
-            </label>
-            <label class="checkbox-row pro-only">
-              <input id="ep-native" type="checkbox" checked />
-              <span>Mendukung Native OpenAI Tool Calling</span>
-            </label>
-            <button type="submit" class="btn-primary">Simpan Koneksi</button>
-            <div id="ep-feedback" class="feedback"></div>
-          </form>
-
-          <form id="role-form" class="card stack pro-only">
-            <h3>Urutan Cadangan Model (Mode Pro)</h3>
-            <select id="role-name">
-              <option value="coding">coding</option>
-              <option value="reasoning">reasoning</option>
-              <option value="fast">fast</option>
-              <option value="vision">vision</option>
-              <option value="long_ctx">long_ctx</option>
-            </select>
-            <input id="role-candidates" type="text" placeholder="local_9router/Super_Fast_Coding,local_bansos/codestral-latest" required />
-            <button type="submit" class="btn-primary">Simpan Urutan Role</button>
-            <div id="role-feedback" class="feedback"></div>
-          </form>
-        </div>
-
-        <div class="card">
-          <h3>Daftar Koneksi AI yang Tersimpan</h3>
-          <div id="endpoints-list" class="endpoints-list">Memuat daftar koneksi...</div>
-        </div>
-      </div>
-    </main>
-
-    <!-- VIEW 3: Parallel Swarm Manager (Pro Mode) -->
-    <main id="view-swarm" class="view single-page">
-      <div class="page-wrap">
-        <h2>❖ Swarm Orchestrator (Multi-Agent Paralel)</h2>
-        <p class="subtitle">Bagikan beberapa tugas sekaligus agar dikerjakan paralel oleh beberapa worker AI.</p>
-
-        <form id="swarm-form" class="card stack">
-          <label>
-            <span>Tujuan Bersama</span>
-            <input id="swarm-goal" type="text" placeholder="Contoh: Audit keamanan dan kualitas kode" required />
-          </label>
-          <label>
-            <span>Daftar Tugas (satu tugas per baris)</span>
-            <textarea id="swarm-tasks" rows="4" placeholder="Cek penanganan error&#10;Cek dokumentasi README" required></textarea>
-          </label>
-          <label class="checkbox-row">
-            <input id="swarm-worktrees" type="checkbox" />
-            <span>Isolasi tiap worker di branch Git Worktree terpisah</span>
-          </label>
-          <div>
-            <button type="submit" id="btn-launch-swarm" class="btn-primary">Jalankan Swarm</button>
-          </div>
-        </form>
-
-        <div id="swarm-results" class="swarm-grid"></div>
-      </div>
-    </main>
-
-    <!-- VIEW 4: Ingatan & Profil AI -->
-    <main id="view-memory" class="view single-page">
-      <div class="page-wrap">
-        <h2>🧠 Ingatan & Profil AI</h2>
-        <p class="subtitle">Kamu bisa mengubah sifat AI (<code>SOUL.md</code>), profil dirimu (<code>USER.md</code>), dan catatan jangka panjang (<code>MEMORY.md</code>) langsung di sini.</p>
-        <div id="memory-grid" class="memory-grid">Memuat ingatan AI...</div>
-      </div>
-    </main>
-
-    <!-- VIEW 5: Hub & Jadwal Otomatis (Pro Mode) -->
-    <main id="view-channels" class="view single-page">
-      <div class="page-wrap">
-        <h2>◎ Hub Omnichannel & Jadwal Otomatis</h2>
-        <p class="subtitle">Hubungkan Telegram, WhatsApp, HP Android/iPhone, atau jadwalkan tugas AI secara berkala.</p>
-
-        <div class="two-col">
-          <div class="card stack">
-            <h3>Alamat Integrasi Lokal</h3>
-            <div class="kv"><span>WebSocket Live</span><code>ws://127.0.0.1:18790/ws</code></div>
-            <div class="kv"><span>Webhook WhatsApp / Custom</span><code>POST http://127.0.0.1:18790/api/webhook/whatsapp</code></div>
-            <div class="kv"><span>Kurasi Memori (Dreaming)</span><code>POST http://127.0.0.1:18790/api/dream</code></div>
+      <!-- VIEW 2: Settings & 10+ Endpoint Presets -->
+      <section id="view-settings" class="view scroll-view">
+        <div class="container">
+          <div class="view-header">
+            <div>
+              <h2>Settings — Endpoints & Models</h2>
+              <p class="muted">Pilih provider AI dengan 1 klik, atau masukkan alamat endpoint OpenAI-compatible apa saja. Daftar model akan otomatis muncul di kotak chat!</p>
+            </div>
+            <button id="btn-refresh-models" class="btn-secondary">↻ Muat Ulang Model</button>
           </div>
 
-          <form id="job-form" class="card stack">
-            <h3>Tambah Jadwal Tugas Otomatis</h3>
-            <input id="job-name" type="text" placeholder="Nama Tugas (misal: cek-pagi)" required />
-            <input id="job-interval" type="number" value="3600" min="30" placeholder="Ulangi setiap (detik)" required />
-            <input id="job-prompt" type="text" placeholder="Perintah untuk AI" required />
-            <button type="submit" class="btn-primary">Simpan Jadwal</button>
-            <div id="job-feedback" class="feedback"></div>
-          </form>
-        </div>
+          <div class="preset-grid">
+            <button type="button" class="preset-card" data-name="local_9router" data-url="http://127.0.0.1:20128/v1" data-key="local" data-native="true">
+              <strong>🚀 9Router Lokal</strong><span>127.0.0.1:20128/v1</span>
+            </button>
+            <button type="button" class="preset-card" data-name="local_bansos" data-url="http://127.0.0.1:3000/v1" data-key="bansos" data-native="false">
+              <strong>🎁 Bansos Router Lokal</strong><span>127.0.0.1:3000/v1</span>
+            </button>
+            <button type="button" class="preset-card" data-name="ollama" data-url="http://127.0.0.1:11434/v1" data-key="ollama" data-native="true">
+              <strong>🦙 Ollama Lokal</strong><span>127.0.0.1:11434/v1</span>
+            </button>
+            <button type="button" class="preset-card" data-name="lmstudio" data-url="http://127.0.0.1:1234/v1" data-key="lm-studio" data-native="true">
+              <strong>🖥️ LM Studio Lokal</strong><span>127.0.0.1:1234/v1</span>
+            </button>
+            <button type="button" class="preset-card" data-name="openrouter" data-url="https://openrouter.ai/api/v1" data-key="" data-native="true">
+              <strong>🌐 OpenRouter</strong><span>300+ model gratis & pro</span>
+            </button>
+            <button type="button" class="preset-card" data-name="gemini" data-url="https://generativelanguage.googleapis.com/v1beta/openai" data-key="" data-native="true">
+              <strong>✨ Google Gemini</strong><span>Gemini Flash / Pro API</span>
+            </button>
+            <button type="button" class="preset-card" data-name="openai" data-url="https://api.openai.com/v1" data-key="" data-native="true">
+              <strong>🤖 OpenAI</strong><span>GPT-4o / o3 API</span>
+            </button>
+            <button type="button" class="preset-card" data-name="groq" data-url="https://api.groq.com/openai/v1" data-key="" data-native="true">
+              <strong>⚡ Groq</strong><span>Super cepat (Free tier)</span>
+            </button>
+            <button type="button" class="preset-card" data-name="deepseek" data-url="https://api.deepseek.com/v1" data-key="" data-native="true">
+              <strong>🌊 DeepSeek</strong><span>DeepSeek V3 / R1 API</span>
+            </button>
+            <button type="button" class="preset-card" data-name="custom" data-url="http://127.0.0.1:8080/v1" data-key="local" data-native="true">
+              <strong>🔧 Custom URL</strong><span>Server lokal / VPS sendiri</span>
+            </button>
+          </div>
 
-        <div class="card">
-          <h3>Jadwal Aktif</h3>
-          <div id="jobs-list" class="endpoints-list">Memuat jadwal...</div>
-        </div>
+          <div class="two-col">
+            <form id="endpoint-form" class="card stack">
+              <h3>Tambah / Ubah Endpoint</h3>
+              <label>
+                <span>Nama Provider</span>
+                <input id="ep-name" type="text" placeholder="Contoh: local_9router, ollama, openrouter" required />
+              </label>
+              <label>
+                <span>Base URL (diakhiri /v1)</span>
+                <input id="ep-url" type="text" placeholder="http://127.0.0.1:20128/v1" required />
+              </label>
+              <label>
+                <span>API Key (isi "local" jika router lokal)</span>
+                <input id="ep-key" type="text" value="local" placeholder="API Key" />
+              </label>
+              <label class="check-row">
+                <input id="ep-native" type="checkbox" checked />
+                <span>Native Tool Calling (matikan jika pakai model gratis non-tools)</span>
+              </label>
+              <button type="submit" class="btn-primary">Simpan Endpoint</button>
+              <div id="ep-feedback" class="feedback"></div>
+            </form>
 
-        <div class="two-col">
-          <form id="node-form" class="card stack">
-            <h3>Hubungkan HP / Perangkat Lain (Companion Node)</h3>
-            <input id="node-name" type="text" placeholder="Nama Perangkat (misal: HP Android Saya)" required />
-            <button type="submit" class="btn-primary">Buat Kode Pairing</button>
-            <div id="node-feedback" class="feedback"></div>
-          </form>
+            <form id="role-form" class="card stack">
+              <h3>Atur Cadangan Otomatis (Failover)</h3>
+              <label>
+                <span>Pilih Role</span>
+                <select id="role-name">
+                  <option value="coding">coding</option>
+                  <option value="reasoning">reasoning</option>
+                  <option value="fast">fast</option>
+                  <option value="vision">vision</option>
+                  <option value="long_ctx">long_ctx</option>
+                </select>
+              </label>
+              <label>
+                <span>Urutan Model (pisahkan dengan koma)</span>
+                <input id="role-candidates" type="text" placeholder="local_9router/Super_Fast_Coding,local_bansos/codestral-latest" required />
+              </label>
+              <button type="submit" class="btn-primary">Simpan Urutan Role</button>
+              <div id="role-feedback" class="feedback"></div>
+            </form>
+          </div>
 
           <div class="card">
-            <h3>Perangkat Terhubung</h3>
-            <div id="nodes-list" class="endpoints-list">Belum ada perangkat terhubung.</div>
+            <h3>Endpoint Aktif di ~/.omni-agent/config.toml</h3>
+            <div id="endpoints-list" class="list-stack">Memuat...</div>
           </div>
         </div>
-      </div>
-    </main>
+      </section>
+
+      <!-- VIEW 3: Swarm -->
+      <section id="view-swarm" class="view scroll-view">
+        <div class="container">
+          <h2>Swarm — Multi-Agent Paralel</h2>
+          <p class="muted">Jalankan beberapa tugas sekaligus secara paralel (opsional di branch Git Worktree terpisah).</p>
+          <form id="swarm-form" class="card stack">
+            <label>
+              <span>Tujuan Utama</span>
+              <input id="swarm-goal" type="text" placeholder="Contoh: Review kode dan perbaiki dokumentasi" required />
+            </label>
+            <label>
+              <span>Daftar Subtugas (satu per baris)</span>
+              <textarea id="swarm-tasks" rows="4" placeholder="Cek kualitas kode backend&#10;Cek tampilan UI&#10;Cek README" required></textarea>
+            </label>
+            <label class="check-row">
+              <input id="swarm-worktrees" type="checkbox" />
+              <span>Isolasi tiap worker di Git Worktree terpisah</span>
+            </label>
+            <div><button type="submit" id="btn-launch-swarm" class="btn-primary">Jalankan Swarm</button></div>
+          </form>
+          <div id="swarm-results" class="two-col"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: Memory & Profile -->
+      <section id="view-memory" class="view scroll-view">
+        <div class="container">
+          <div class="view-header">
+            <div>
+              <h2>Memory & Profile</h2>
+              <p class="muted">Atur kepribadian AI (<code>SOUL.md</code>), profil kamu (<code>USER.md</code>), dan catatan jangka panjang (<code>MEMORY.md</code>).</p>
+            </div>
+            <button id="btn-dream" class="btn-secondary">✨ Rangkum Ingatan (Dream)</button>
+          </div>
+          <div id="memory-grid" class="memory-grid">Memuat...</div>
+        </div>
+      </section>
+
+      <!-- VIEW 5: Automations & Hub -->
+      <section id="view-automations" class="view scroll-view">
+        <div class="container">
+          <h2>Automations & Omnichannel Hub</h2>
+          <p class="muted">Jadwalkan tugas AI otomatis, hubungkan HP Android/iPhone, atau sambungkan webhook WhatsApp/Telegram.</p>
+          <div class="two-col">
+            <form id="job-form" class="card stack">
+              <h3>Tambah Jadwal Otomatis</h3>
+              <input id="job-name" type="text" placeholder="Nama Jadwal (misal: ringkasan-pagi)" required />
+              <input id="job-interval" type="number" value="3600" min="30" required />
+              <input id="job-prompt" type="text" placeholder="Perintah untuk AI" required />
+              <button type="submit" class="btn-primary">Simpan Jadwal</button>
+              <div id="job-feedback" class="feedback"></div>
+            </form>
+
+            <form id="node-form" class="card stack">
+              <h3>Hubungkan HP (Companion Node)</h3>
+              <input id="node-name" type="text" placeholder="Nama Perangkat (misal: HP Android)" required />
+              <button type="submit" class="btn-primary">Buat Kode Pairing</button>
+              <div id="node-feedback" class="feedback"></div>
+            </form>
+          </div>
+          <div class="two-col">
+            <div class="card">
+              <h3>Jadwal Aktif</h3>
+              <div id="jobs-list" class="list-stack">Memuat...</div>
+            </div>
+            <div class="card">
+              <h3>Perangkat Terhubung</h3>
+              <div id="nodes-list" class="list-stack">Belum ada perangkat.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
   </div>
 
   <script src="/app.js"></script>

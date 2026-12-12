@@ -58,6 +58,7 @@ struct PageContext {
 struct ChatRequest {
     prompt: String,
     role: Option<String>,
+    model: Option<String>,
     page_context: Option<PageContext>,
 }
 
@@ -221,6 +222,73 @@ async fn list_providers_handler(State(state): State<Arc<AppState>>) -> Json<serd
         "providers": cfg.providers,
         "roles": cfg.roles,
     }))
+}
+
+/// Discovers live models from every configured endpoint's `/models` API (2s timeout)
+/// and merges them with configured role candidates so the UI Model Picker always has rich choices.
+async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let cfg = state.config.lock().await.clone();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
+    let mut discovered: Vec<serde_json::Value> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    // 1. Live fetch from each configured provider
+    let mut prov_names: Vec<String> = cfg.providers.keys().cloned().collect();
+    prov_names.sort();
+    for name in &prov_names {
+        let Some(p) = cfg.providers.get(name) else {
+            continue;
+        };
+        let url = format!("{}/models", p.base_url.trim_end_matches('/'));
+        if let Ok(resp) = client.get(&url).bearer_auth(&p.api_key).send().await {
+            if resp.status().is_success() {
+                if let Ok(val) = resp.json::<serde_json::Value>().await {
+                    if let Some(arr) = val.get("data").and_then(|d| d.as_array()) {
+                        for item in arr.iter().take(40) {
+                            if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                                let spec = format!("{name}/{id}");
+                                if seen.insert(spec.clone()) {
+                                    discovered.push(serde_json::json!({
+                                        "spec": spec,
+                                        "provider": name,
+                                        "model": id,
+                                        "online": true
+                                    }));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Always include configured role models as fallback options
+    for role in [
+        ModelRole::Coding,
+        ModelRole::Reasoning,
+        ModelRole::Fast,
+        ModelRole::Vision,
+        ModelRole::LongCtx,
+    ] {
+        for spec in cfg.roles.candidates_for(role) {
+            if seen.insert(spec.clone()) {
+                let (provider, model) = spec.split_once('/').unwrap_or(("router", spec));
+                discovered.push(serde_json::json!({
+                    "spec": spec,
+                    "provider": provider,
+                    "model": model,
+                    "online": false
+                }));
+            }
+        }
+    }
+
+    Json(serde_json::json!({ "models": discovered }))
 }
 
 async fn upsert_provider_handler(
@@ -511,6 +579,7 @@ async fn chat_handler(
     if let Some(role_str) = req.role.as_deref() {
         sess.set_role(parse_role(role_str));
     }
+    sess.set_model_override(req.model);
 
     let full_prompt = if let Some(ctx) = req.page_context {
         let mut block = String::from("[Browser Active Tab Context]\n");
@@ -625,9 +694,11 @@ async fn handle_ws_connection(mut socket: WebSocket, state: Arc<AppState>) {
             let parsed: Result<ChatRequest, _> = serde_json::from_str(&text);
             let prompt = match parsed {
                 Ok(req) => {
+                    let mut sess = state.session.lock().await;
                     if let Some(r) = req.role.as_deref() {
-                        state.session.lock().await.set_role(parse_role(r));
+                        sess.set_role(parse_role(r));
                     }
+                    sess.set_model_override(req.model);
                     req.prompt
                 }
                 Err(_) => text,
@@ -711,6 +782,7 @@ pub async fn build_router(
             "/api/providers",
             get(list_providers_handler).post(upsert_provider_handler),
         )
+        .route("/api/models", get(list_models_handler))
         .route("/api/roles", post(update_role_handler))
         .route("/api/files", get(list_files_handler))
         .route("/api/file", get(read_file_handler))

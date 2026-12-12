@@ -38,6 +38,33 @@ impl ModelRouter {
         Ok(Self { config, http })
     }
 
+    /// Executes a chat completion for an explicit `provider/model` spec (used by the UI Model Picker),
+    /// or falls back to the role's candidate list if `explicit_spec` is `None`.
+    pub async fn complete_with_override(
+        &self,
+        role: ModelRole,
+        explicit_spec: Option<&str>,
+        messages: &[ChatMessage],
+        tools: &[ToolSchema],
+    ) -> Result<CompletionResponse> {
+        if let Some(spec) = explicit_spec {
+            if let Some((provider_name, model_id)) = spec.split_once('/') {
+                if let Some(provider_cfg) = self.config.providers.get(provider_name) {
+                    let compacted = compact_messages(
+                        messages,
+                        self.config.memory.max_context_chars,
+                        self.config.memory.protect_recent_messages,
+                    );
+                    info!(provider = %provider_name, model = %model_id, "dispatching explicit model request");
+                    return self
+                        .call_provider(provider_name, provider_cfg, model_id, &compacted, tools)
+                        .await;
+                }
+            }
+        }
+        self.complete(role, messages, tools).await
+    }
+
     /// Executes a chat completion for the requested `ModelRole`, trying each configured
     /// candidate (`provider/model`) in order with failover on error.
     pub async fn complete(

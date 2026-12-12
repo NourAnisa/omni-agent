@@ -34,6 +34,7 @@ impl Tool for McpToolBridge {
 pub struct AgentSession {
     pub session_id: String,
     pub role: ModelRole,
+    pub model_override: Option<String>,
     pub max_steps: usize,
     router: ModelRouter,
     tools: ToolRegistry,
@@ -87,6 +88,7 @@ impl AgentSession {
         Ok(Self {
             session_id,
             role: initial_role,
+            model_override: None,
             max_steps: 12,
             router,
             tools,
@@ -97,6 +99,10 @@ impl AgentSession {
 
     pub fn set_role(&mut self, role: ModelRole) {
         self.role = role;
+    }
+
+    pub fn set_model_override(&mut self, model: Option<String>) {
+        self.model_override = model.filter(|s| !s.trim().is_empty());
     }
 
     pub fn memory(&self) -> &MemoryStore {
@@ -173,7 +179,12 @@ impl AgentSession {
         for step in 0..self.max_steps {
             let resp = self
                 .router
-                .complete(self.role, &self.messages, &schemas)
+                .complete_with_override(
+                    self.role,
+                    self.model_override.as_deref(),
+                    &self.messages,
+                    &schemas,
+                )
                 .await?;
 
             let assistant_msg =
