@@ -1,154 +1,120 @@
-<p align="center">
-  <img src="assets/logo.png" alt="Omni Agent — Unified Rust Autonomous AI Agent" width="460" />
-</p>
+<div align="center">
 
-<h1 align="center">Omni Agent (Unified Rust Autonomous AI Agent)</h1>
+<img src="assets/logo.png" alt="Omni Agent Logo" width="380" />
 
-<p align="center">
-  <strong>Local-first, modular Rust Autonomous AI Agent</strong><br/>
-  Combining the best ideas from <code>omp.sh</code>, <code>Antigravity</code>, <code>OpenHands</code>, <code>Hermes Agent</code>, and <code>OpenClaw</code>.
-</p>
+# Omni Agent
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Rust-2021-orange?logo=rust" alt="Rust" />
-  <img src="https://img.shields.io/badge/License-MIT-blue" alt="MIT License" />
-  <img src="https://img.shields.io/badge/LLM-OpenAI%20Compatible-green" alt="OpenAI Compatible" />
-  <img src="https://img.shields.io/badge/Architecture-Local--First-purple" alt="Local-First" />
-</p>
+### **Unified Rust Autonomous AI Agent — Ringan, Cepat, Lokal-Pertama, & Serba Bisa**
 
----
+Menggabungkan kekuatan terbaik dari **omp.sh**, **Antigravity**, **OpenHands**, **Hermes Agent**, dan **OpenClaw** ke dalam satu aplikasi desktop native **Rust** (~25 MB RAM) yang ramah pemula.
 
-A **local-first, modular Rust Autonomous AI Agent** combining the strongest architectural ideas from:
-- **[omp.sh](https://omp.sh/)** — Fast CLI/TUI, **Model Roles** routing, hashline-anchored file edits, LSP/DAP & Git worktree subagents.
-- **[Google Antigravity](https://antigravity.google/)** — Agent-first planning, structured **Artifacts**, Swarm orchestration, and browser verification.
-- **[OpenHands](https://www.openhands.dev/)** — Decoupled Agent Server & swappable execution sandboxes (`Local`, `Docker`, `Worktree`).
-- **[Hermes Agent](https://hermes-ai.net/id/)** — Self-improving Markdown skill loop, checkpoint/rollback, and cron automation.
-- **[OpenClaw](https://openclaw.ai/)** — Local-first identity & memory (`SOUL.md`, `USER.md`, `MEMORY.md`, JSONL transcripts), write-time provenance guards, and loopback-first hub gateway.
+[![Release](https://img.shields.io/github/v/release/NourAnisa/omni-agent?style=for-the-badge&color=ea580c)](https://github.com/NourAnisa/omni-agent/releases/latest)
+[![Rust](https://img.shields.io/badge/Rust-Native_WebView2-0f172a?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
+[![RAM](https://img.shields.io/badge/RAM-~25_MB-16a34a?style=for-the-badge)](#perbandingan-ringan--cepat)
+[![License](https://img.shields.io/badge/License-MIT-2563eb?style=for-the-badge)](LICENSE)
+
+[Quick Start 30 Detik](#-quick-start-30-detik) · [Fitur Unggulan](#-fitur-unggulan) · [Perbandingan Ringan](#-perbandingan-ringan--cepat) · [Keamanan](#%EF%B8%8F-keamanan-hardened) · [Build dari Source](#%EF%B8%8F-build-dari-source)
+
+</div>
 
 ---
 
-## Features (`v1.0.0`)
+## ⚡ Quick Start (30 Detik)
 
-- **Lightweight Native Rust Desktop App (`omni-desktop`, ~5 MB)**: True native Windows WebView2 window (`tao` + `wry`) with dedicated taskbar logo — zero Edge/Chrome browser bloat!
-- **Smart Auto Combos & Live Failover (`agent-llm`)**: Automatically discovers live online models from local **Bansos Router** (`127.0.0.1:17070/v1`), **9Router** (`127.0.0.1:20128/v1`), **Ollama**, **LM Studio**, **OpenRouter**, **Groq**, **Gemini**, **OpenAI**, or **DeepSeek** and builds automatic failover combos (`Coding`, `Reasoning`, `Fast`, `Vision`).
-- **13 Built-In Autonomous Tools (`agent-tools`)**: Hashline `read_file`, `write_file`, anchored `edit_file`, `list_dir`, `repo_map`, `search_text`, guarded `run_shell`, `git_checkpoint`, `save_memory`, `save_skill`, `write_artifact`, **`fetch_url` (Web + YouTube reader)**, and keyless **`web_search`**.
-- **Antigravity-Style Clean Desktop & Mobile PWA UI**:
-  - Clean `PROJECTS` & `CONVERSATIONS` sidebar with **Search (`Ctrl+K`)**, **Pin (`📌`)**, **Rename**, **Export `.md`**, and **Delete**.
-  - **Markdown + Copy Code Blocks**, **Slash Commands Popup (`/`)**, **Collapsible Tool-Trace Cards**, **`+` File/Image Upload & Drag-and-Drop**, **Voice Input (`🎤`) + Text-to-Speech (`🔊`)**, **Favorite Prompts (`⭐`)**, **Safe (`🛡️`) / Turbo (`⚡`) Mode**, **Dark / Light Theme**, and **ID / EN Switcher**.
-- **Extensible & Omnichannel**: Dynamic **MCP stdio Plugins** (`agent-mcp`), **Parallel Swarm** with Git Worktrees (`agent-sandbox`), **Docker Sandbox**, **Chrome/Edge MV3 Browser Extension**, **Telegram & Webhook Gateway**, **Autonomous Scheduler + Background Dreaming**, and **Auto-Start on Boot**.
+### 🪟 Windows 10 / 11 (64-bit)
 
----
+**Cara 1 — 1-Baris PowerShell (Paling Cepat & Bebas Blokir Browser):**
+Buka **PowerShell**, lalu tempel perintah berikut:
+```powershell
+irm https://raw.githubusercontent.com/NourAnisa/omni-agent/main/install.ps1 | iex
+```
+*(Otomatis mengunduh rilis terbaru, memverifikasi integritas **SHA-256**, dan membuka wizard installasi Next → Install → Finish lengkap dengan shortcut Desktop, Start Menu, & opsi Run as Administrator.)*
 
-## Quick Start
+**Cara 2 — Unduh Manual dari GitHub Releases:**
+- 📦 **[Bundel ZIP Windows (Installer + Portabel)](https://github.com/NourAnisa/omni-agent/releases/latest)**
+- 🛠️ **[Installer Windows User-Mode (`OmniAgent-Setup-*.exe`)](https://github.com/NourAnisa/omni-agent/releases/latest)**
+- 🚀 **[Portabel 1-File (`OmniAgent.exe`)](https://github.com/NourAnisa/omni-agent/releases/latest)** *(langsung klik ganda tanpa install)*
 
-### 1. Run Anywhere (Desktop, Mobile, Website, Browser Extension, CLI)
-
-| Platform | How to Run |
-|---|---|
-| **Desktop (Windows / macOS / Linux)** | `cargo run -p agent-server --bin omni-desktop` — starts local daemon & opens the native 3-pane App window. Pre-built releases for Windows, Linux, and macOS are built automatically via `.github/workflows/release.yml`. |
-| **Mobile (Android & iPhone / iOS)** | Run `cargo run -p agent-server --bin omni-server -- --lan`, open `http://<your-laptop-ip>:18790/` on Chrome (Android) or Safari (iPhone), and tap **Install App / Add to Home Screen** (PWA with responsive mobile bottom navigation). |
-| **Website (Self-Hosted / Cloud / Docker)** | `docker compose up -d` (exposes `http://0.0.0.0:18790/` with embedded Web UI, PWA, REST API, Webhooks & WebSocket). |
-| **Browser Extension (Chrome / Edge / Brave)** | Load `omni-agent/browser-extension/` via `chrome://extensions` → **Load unpacked** (Manifest V3 Side Panel). |
-| **Auto-Start on Boot (Windows / Linux / macOS)** | Run `Install_Autostart.bat` (Windows silent Startup) or `./install_autostart.sh` (Linux `systemd --user` / macOS `LaunchAgent`) so the local daemon is always online automatically. |
-| **Terminal CLI** | `cargo run -p agent-cli -- chat` (fast interactive REPL + `ask`, `swarm`, `provider`, `role`, `mcp`). |
-
-### 2. Build & Test Workspace
+### 🍏 macOS (Apple Silicon & Intel) & 🐧 Linux (x64 & ARM64)
+Jalankan 1 perintah di Terminal (otomatis build binary ringan + membuat **macOS `.app` Bundle** / **Linux `.desktop` Launcher**):
 ```bash
-cargo test --workspace
-cargo build --release --workspace
+curl -fsSL https://raw.githubusercontent.com/NourAnisa/omni-agent/main/install.sh | bash
 ```
-
-### 3. Configure Your Endpoints (Local 9Router, Local Bansos, Ollama, or Cloud)
-On first run, `omni` automatically creates `~/.omni-agent/config.toml` with local defaults (`local_9router` & `local_bansos`). You can add or update any endpoint directly from the CLI:
-
-```bash
-# List configured endpoints
-cargo run -p agent-cli -- provider list
-
-# Add or update a local 9Router endpoint
-cargo run -p agent-cli -- provider add local_9router --url http://127.0.0.1:20128/v1 --api-key local
-
-# Add or update a local Bansos Router endpoint
-cargo run -p agent-cli -- provider add local_bansos --url http://127.0.0.1:3000/v1 --api-key bansos --native-tools=false
-
-# Add Ollama (optional)
-cargo run -p agent-cli -- provider add ollama --url http://127.0.0.1:11434/v1 --api-key ollama
-
-# Customize a role's failover chain
-cargo run -p agent-cli -- role set coding "local_9router/Super_Fast_Coding,local_bansos/codestral-latest,ollama/qwen2.5-coder"
-
-# Check endpoint health
-cargo run -p agent-cli -- health
-```
-
-### 3. Run the Agent, Swarm, or Sandboxed Execution
-```bash
-# Interactive REPL (local sandbox)
-cargo run -p agent-cli -- chat
-
-# Interactive REPL with Docker sandbox isolation
-cargo run -p agent-cli -- --sandbox docker --docker-image rust:slim chat
-
-# One-shot prompt with a specific role
-cargo run -p agent-cli -- --role reasoning ask "Use repo_map to summarize the workspace crates"
-
-# Parallel Swarm mode (with isolated Git worktrees per worker)
-cargo run -p agent-cli -- swarm "Audit workspace" --tasks "Review agent-llm,Review agent-tools" --worktrees
-
-# Register an external MCP stdio server
-cargo run -p agent-cli -- mcp add filesystem --command npx --args "-y,@modelcontextprotocol/server-filesystem,."
-cargo run -p agent-cli -- mcp list
-```
-
-### 4. Browser Extension (Chrome / Edge / Brave — Manifest V3)
-Omni Agent includes a **Side Panel browser extension** (inspired by `omp.sh`) that connects to your local Rust daemon (`http://127.0.0.1:18790`), reads active-tab context/selection, supports right-click context menus, and lets you add/edit LLM endpoints right from the browser:
-
-1. Start the local Rust loopback daemon:
-   ```bash
-   cargo run -p agent-server
-   ```
-2. Open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, and click **Load unpacked**.
-3. Select the `omni-agent/browser-extension/` folder.
-4. Click the **Omni Agent** toolbar icon to open the Side Panel.
-
-### 5. Omnichannel Gateway, WebSocket Hub & Background "Dreaming"
-When `omni-server` is running (`http://127.0.0.1:18790`), it also exposes:
-- `GET /ws` — Real-time WebSocket hub for Web UI / Companion Nodes.
-- `POST /api/webhook/:channel` — Unified webhook bridge for WhatsApp (Baileys), Discord, Slack, or n8n (`{"sender_id":"...","text":"..."}`).
-- `GET/POST /api/jobs` — Inspect or add scheduled autonomous tasks.
-- `POST /api/dream` — Run OpenClaw-style background memory curation ("Dreaming") from session transcripts into `MEMORY.md`.
-- **Telegram Long-Polling**: Enable `[channels.telegram]` in `~/.omni-agent/config.toml` with your bot token and optional `allowed_chat_ids`.
 
 ---
 
-## Workspace Architecture
+## 🪶 Perbandingan Ringan & Cepat
 
-```text
-omni-agent/
-├── assets/logo.png
-├── ui/                  # Embedded 3-pane OpenHands + Antigravity Desktop Manager UI
-├── browser-extension/   # Chrome/Edge MV3 Side Panel extension + active-tab context + endpoint manager
-├── crates/
-│   ├── agent-proto/     # Shared protocol types, ModelRole, McpServerConfig, AgentConfig
-│   ├── agent-llm/       # OpenAI-compatible router, failover, dual tool-calling, compaction
-│   ├── agent-memory/    # SOUL/USER/MEMORY.md, learned skills, transcripts, artifacts
-│   ├── agent-sandbox/   # Swappable WorkspaceSandbox: Local, Docker, Git Worktree
-│   ├── agent-mcp/       # Model Context Protocol (MCP) JSON-RPC 2.0 stdio client
-│   ├── agent-tools/     # Hashline file tools, repo_map, search_text, sandboxed shell, git checkpoint
-│   ├── agent-core/      # ReAct agent session loop + parallel SwarmOrchestrator
-│   ├── agent-scheduler/ # Periodic job scheduler + background "Dreaming" memory curation
-│   ├── agent-gateway/   # Telegram Bot long-polling + omnichannel webhook normalization
-│   ├── agent-server/    # `omni-server` daemon + `omni-desktop` native App-window launcher
-│   └── agent-cli/       # `omni` CLI binary (chat, ask, swarm, provider, role, mcp, health)
-├── config.example.toml
-└── .github/workflows/ci.yml
+| Aspek | **Omni Agent (Rust Native)** | Aplikasi AI Berbasis Electron |
+|---|---|---|
+| **Ukuran Installer / Binary** | **~5,6 – 6,4 MB** | 120 – 350 MB |
+| **Pemakaian RAM Idle** | **~20 – 30 MB** | 300 – 700 MB |
+| **Waktu Buka Aplikasi** | **< 0,5 detik** | 3 – 8 detik |
+| **API Key Wajib?** | **Tidak** *(AI gratis langsung aktif + auto-start Bansos lokal)* | Umumnya wajib API key berbayar |
+| **Privasi Data & Memori** | **100% Lokal** (`~/.omni-agent/`) | Cloud |
+
+---
+
+## ✨ Fitur Unggulan
+
+### 🧠 Kecerdasan AI & Multi-Model Otomatis
+- **Langsung Pakai Tanpa API Key:** Dilengkapi fallback AI gratis (`free_llm7`) dan **auto-start Bansos Router lokal** di background (45+ model gratis aktif; model mati/pro otomatis disaring + tampil kecepatan `ms`).
+- **Mode Pintar+ (`🧠`) & Dewan 3 AI (`🤝`):** 1 tombol siklus untuk memilih mode Normal, verifikasi 2-tahap (*Draft → Kritik & Sempurnakan*), atau **Musyawarah 3 Model Paralel** untuk jawaban paling akurat.
+- **Auto-Baca Link Website & Transkrip YouTube Penuh (`[MM:SS]`):** Kirim link artikel atau video YouTube — Omni Agent otomatis menarik isi & transkripnya sehingga **semua model gratis** bisa langsung meringkasnya.
+- **Auto-Cari Internet Live & Auto-Verify Kode:** Pencarian web keyless otomatis + cek syntax Python/JavaScript otomatis sebelum kode diserahkan.
+- **Local Workspace RAG ("Otak Folder Pribadi"):** Pencarian cepat (<20ms, 0 database berat) ke folder proyek & dokumen lokal lengkap dengan kutipan nama file.
+
+### 🎨 Multimodal, Produktivitas & Kreativitas
+- **Auto-Generate Gambar Natural:** Cukup ketik *"buatkan gambar koceng lucu"* (tanpa perintah `/gambar`) → langsung menghasilkan gambar HD gratis + tombol **💾 Download Gambar**.
+- **1-Klik Screen Vision (`📷`):** Ambil tangkapan layar native Windows GDI (~30ms) dan kirim langsung ke model Vision gratis.
+- **Baca PDF, Word (`.docx`), Excel (`.xlsx`), & PowerPoint (`.pptx`) Lokal:** Cukup *drag & drop* file ke kotak chat (ekstraksi teks 100% lokal pure-Rust).
+- **Export 1-Klik ke Word (`.doc`), PDF, & Excel (`.csv`)** + **▶ Live Preview HTML/Web App** (sandboxed ala Claude Artifacts).
+- **Suara Natural Neural Voice (`🔊`) & Mode Hands-Free (`🎙️ Auto`):** Otomatis memilih suara Neural manusia (*Microsoft Gadis / Ardi Natural*) dan bisa diajak mengobrol tanpa klik berulang.
+- **Asisten Cepat Clipboard (`📋`)** (*Terjemahkan, Ringkas, Perbaiki Bahasa, Balas Sopan*) + **Global Hotkey `Alt + Space`** dari aplikasi mana saja.
+
+### 🌐 Ekosistem, Memori, & Omnichannel
+- **Memori Persisten & Auto-Learn:** Menyimpan profil (`USER.md`), kepribadian (`SOUL.md`), memori jangka panjang (`MEMORY.md`), dan *learned skills* — lengkap dengan **💾 Backup & Restore 1-Klik**.
+- **Swarm Parallel Workers:** Jalankan beberapa sub-agent secara paralel dengan isolasi Git Worktree.
+- **Browser Extension (Chrome/Edge/Brave Side Panel):** Folder [`browser-extension/`](browser-extension/) siap muat sebagai *Unpacked Extension*.
+- **QR Code Pairing HP (Android & iPhone PWA):** Scan QR di menu *Automations & Hub* untuk memakai Omni Agent dari HP di Wi-Fi yang sama.
+- **Plugins, Skills & BLA Defense (`qybaihe/bla`):** Mendukung MCP stdio server + bundel skill Blue Defense [`skills/blind-llm-agents.md`](skills/blind-llm-agents.md).
+- **Auto-Update 1-Klik (`✨`):** Otomatis mendeteksi rilis terbaru di GitHub.
+
+---
+
+## 🛡️ Keamanan (*Hardened*)
+
+Omni Agent dirancang dengan prinsip *Local-First & Zero-Trust*:
+- **Anti-CSRF & Strict Origin/Host Guard:** Memblokir (`HTTP 403`) semua situs eksternal yang mencoba memanggil API lokal (`127.0.0.1:18790`) serta mencegah *DNS Rebinding*.
+- **Kunci URL Auto-Updater:** Hanya mengizinkan file `.exe` resmi dari `https://github.com/NourAnisa/omni-agent/releases/download/`.
+- **Proteksi SSRF & Path Traversal:** Memblokir akses ke `127.0.0.1`, `169.254.169.254`, jaringan internal, dan file di luar workspace.
+- **Mode Aman (`🛡️ Safe`) vs Mode Turbo (`⚡ Turbo`):** Kendali penuh sebelum agent mengubah file atau menjalankan perintah terminal.
+- **HTTP Security Headers:** `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, dan batas body 16 MB.
+
+---
+
+## 🛠️ Build dari Source
+
+Pastikan [Rust](https://rustup.rs/) (`cargo`) sudah terpasang:
+```bash
+git clone https://github.com/NourAnisa/omni-agent.git
+cd omni-agent
+cargo build --release -p agent-server --bin omni-desktop -p agent-cli --bin omni
 ```
 
-## Roadmap
-- **Phase 1 (Done):** Core CLI, local-first memory & skills, 9 built-in tools, Model Roles router with failover & CLI endpoint manager.
-- **Phase 2 (Done):** Swappable sandboxes (`Local`, `Docker`, `Git Worktree`), parallel `SwarmOrchestrator`, `repo_map` & `search_text` code intelligence, MCP stdio client (`agent-mcp`).
-- **Phase 3 (Done):** Loopback Axum HTTP + WebSocket Hub (`omni-server`), Chrome/Edge MV3 Browser Extension, Telegram & Omnichannel Webhook Gateway (`agent-gateway`), Scheduler & Background "Dreaming" (`agent-scheduler`).
-- **Phase 4 (Done):** 3-Pane **Omni Agent Desktop App** (`omni-desktop`) with Workspace Explorer, Code Preview, Sandboxed Terminal, Parallel Swarm UI, Endpoint/Role Manager, and Local-First Memory Viewer.
+Binary hasil kompilasi berada di `target/release/omni-desktop` dan `target/release/omni`.
 
-## License
-MIT — see [LICENSE](LICENSE).
+### Struktur Workspace (11 Crates)
+- `agent-proto` — Konfigurasi (`~/.omni-agent/config.toml`), tipe pesan, dan routing role
+- `agent-llm` — OpenAI-compatible multi-provider router, multimodal vision, context compaction, & failover
+- `agent-memory` — Memori lokal persisten (`SOUL.md`, `USER.md`, `MEMORY.md`, transcripts, skills)
+- `agent-tools` — 13 built-in tools (hashline read/edit, shell, git, YouTube transcript, keyless web search)
+- `agent-core` — ReAct loop, Auto-Image, Local RAG, 3-AI Council, Pintar+, Auto-Verify, & Swarm
+- `agent-server` — Axum HTTP/WS/SSE daemon, Win32 GDI capture, local PDF/DOCX extractor, & Native WebView2 Desktop
+- `agent-cli`, `agent-mcp`, `agent-sandbox`, `agent-scheduler`, `agent-gateway`
+
+---
+
+## 📄 Lisensi
+
+Dirilis di bawah lisensi [MIT](LICENSE). Bebas digunakan, dimodifikasi, dan dibagikan.
