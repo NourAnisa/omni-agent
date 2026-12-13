@@ -1,0 +1,357 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Omni Agent — Asisten AI Desktop Ringan Berbasis Rust</title>
+  <meta name="description" content="Aplikasi AI desktop lokal-pertama berbasis Rust (~25 MB RAM). Gratis tanpa API key, sinkron Google Drive, Spotlight cepat, dan aman untuk Windows, macOS, & Linux." />
+  <link rel="icon" type="image/png" href="https://raw.githubusercontent.com/NourAnisa/omni-agent/main/assets/icon_64.png" />
+  <style>
+    :root {
+      --bg: #faf9f6;
+      --surface: #ffffff;
+      --border: #e6e3dc;
+      --text: #1c1b18;
+      --muted: #66635b;
+      --accent: #c85a32;
+      --accent-dark: #a94724;
+      --code-bg: #171614;
+      --code-text: #f3f1eb;
+      --radius: 12px;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #141413;
+        --surface: #1b1a18;
+        --border: #2a2926;
+        --text: #eceae4;
+        --muted: #9b978e;
+        --accent: #d96b43;
+        --accent-dark: #e47c56;
+        --code-bg: #0f0f0e;
+        --code-text: #eceae4;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; text-decoration: none; }
+    .wrap { max-width: 960px; margin: 0 auto; padding: 0 24px; }
+
+    /* Nav */
+    header {
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      background: color-mix(in srgb, var(--bg) 92%, transparent);
+      backdrop-filter: blur(8px);
+      z-index: 10;
+    }
+    .nav {
+      height: 64px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 600;
+      font-size: 16px;
+      letter-spacing: -0.01em;
+    }
+    .brand img { width: 28px; height: 28px; border-radius: 7px; }
+    .nav-links { display: flex; align-items: center; gap: 20px; font-size: 14px; color: var(--muted); }
+    .nav-links a:hover { color: var(--text); }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 10px 18px;
+      border-radius: 9px;
+      font-size: 14px;
+      font-weight: 500;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+      transition: border-color .15s, background .15s;
+    }
+    .btn:hover { border-color: var(--muted); }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .btn-primary:hover { background: var(--accent-dark); border-color: var(--accent-dark); }
+
+    /* Hero */
+    .hero { padding: 84px 0 64px; max-width: 720px; }
+    .eyebrow {
+      font-size: 13px;
+      color: var(--muted);
+      margin-bottom: 16px;
+      letter-spacing: 0.01em;
+    }
+    h1 {
+      margin: 0 0 18px;
+      font-size: clamp(32px, 5vw, 48px);
+      line-height: 1.12;
+      letter-spacing: -0.03em;
+      font-weight: 650;
+    }
+    .lead {
+      margin: 0 0 28px;
+      font-size: 17px;
+      color: var(--muted);
+      max-width: 600px;
+    }
+
+    /* Install Box */
+    .install-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+      margin-top: 28px;
+    }
+    .os-tabs { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; }
+    .os-tab {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 5px 12px;
+      border-radius: 7px;
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    .os-tab.active {
+      background: var(--text);
+      color: var(--bg);
+      border-color: var(--text);
+    }
+    .cmd-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--code-bg);
+      color: var(--code-text);
+      padding: 13px 16px;
+      border-radius: 9px;
+      font-family: var(--mono);
+      font-size: 13px;
+      overflow-x: auto;
+    }
+    .cmd-row code { white-space: nowrap; }
+    .copy-btn {
+      flex-shrink: 0;
+      background: rgba(255,255,255,0.1);
+      color: #fff;
+      border: 1px solid rgba(255,255,255,0.16);
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .copy-btn:hover { background: rgba(255,255,255,0.18); }
+    .install-note { margin: 10px 0 0; font-size: 12.5px; color: var(--muted); }
+
+    /* Stats strip */
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 16px;
+      padding: 28px 0;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      margin: 48px 0;
+    }
+    .stat-num { font-size: 24px; font-weight: 650; letter-spacing: -0.02em; }
+    .stat-lbl { font-size: 13px; color: var(--muted); }
+
+    /* Features */
+    section { padding: 36px 0; }
+    h2 {
+      font-size: 24px;
+      letter-spacing: -0.02em;
+      margin: 0 0 20px;
+      font-weight: 600;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+    }
+    .card h3 { margin: 0 0 8px; font-size: 15.5px; font-weight: 600; }
+    .card p { margin: 0; font-size: 14px; color: var(--muted); }
+
+    footer {
+      margin-top: 64px;
+      padding: 32px 0;
+      border-top: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap nav">
+      <a class="brand" href="#">
+        <img src="https://raw.githubusercontent.com/NourAnisa/omni-agent/main/assets/icon_64.png" alt="Omni Agent" />
+        <span>Omni Agent</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#fitur">Fitur</a>
+        <a href="#keamanan">Keamanan</a>
+        <a href="https://github.com/NourAnisa/omni-agent/releases/latest" target="_blank" rel="noreferrer">Rilis</a>
+        <a class="btn" href="https://github.com/NourAnisa/omni-agent" target="_blank" rel="noreferrer">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <div class="eyebrow">Rust Native Desktop · Windows, macOS & Linux · Open Source MIT</div>
+      <h1>Asisten AI desktop yang tenang, ringan, dan langsung bisa dipakai.</h1>
+      <p class="lead">
+        Dibangun penuh dengan Rust dan WebView2 native (~25 MB RAM). Tanpa biaya langganan, tanpa tampilan ramai, dengan data dan memori yang tetap berada di komputer Anda.
+      </p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;">
+        <a class="btn btn-primary" href="https://github.com/NourAnisa/omni-agent/releases/latest" target="_blank" rel="noreferrer">Unduh Rilis Terbaru</a>
+        <a class="btn" href="https://github.com/NourAnisa/omni-agent" target="_blank" rel="noreferrer">Lihat Kode Sumber</a>
+      </div>
+
+      <div class="install-card">
+        <div class="os-tabs">
+          <button class="os-tab active" data-os="win-ps">Windows (PowerShell)</button>
+          <button class="os-tab" data-os="win-scoop">Windows (Scoop)</button>
+          <button class="os-tab" data-os="unix">macOS / Linux</button>
+        </div>
+        <div class="cmd-row">
+          <code id="install-cmd">irm https://raw.githubusercontent.com/NourAnisa/omni-agent/main/install.ps1 | iex</code>
+          <button class="copy-btn" id="btn-copy">Salin</button>
+        </div>
+        <p class="install-note" id="install-note">Bebas peringatan browser, otomatis verifikasi SHA-256, dan langsung memasang shortcut Desktop & Start Menu.</p>
+      </div>
+    </section>
+
+    <div class="stats">
+      <div><div class="stat-num">~25 MB</div><div class="stat-lbl">Pemakaian RAM idle (vs ~400 MB Electron)</div></div>
+      <div><div class="stat-num">&lt; 0,5 dtk</div><div class="stat-lbl">Waktu buka aplikasi native Rust</div></div>
+      <div><div class="stat-num">45+ Model</div><div class="stat-lbl">AI gratis aktif otomatis via Bansos lokal</div></div>
+      <div><div class="stat-num">100% Lokal</div><div class="stat-lbl">Memori & riwayat chat milik Anda sepenuhnya</div></div>
+    </div>
+
+    <section id="fitur">
+      <h2>Dirancang untuk kerja nyata, bukan demo</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>Multi-Model & Auto-Planner</h3>
+          <p>Otomatis memilih model tercepat, memecah tugas besar menjadi langkah terstruktur, hingga mode Pintar+ dan Dewan 3 AI untuk keputusan penting.</p>
+        </div>
+        <div class="card">
+          <h3>Baca Dokumen, YouTube & Web</h3>
+          <p>Seret PDF, Word, Excel, PowerPoint, atau kirim link YouTube & artikel. Ekstraksi teks dilakukan lokal di Rust sehingga cepat dan hemat kuota.</p>
+        </div>
+        <div class="card">
+          <h3>Sinkron Google Drive (Smart Merge)</h3>
+          <p>Terhubung langsung ke gdrive-rust untuk mencadangkan dan menggabungkan riwayat chat antar komputer tanpa saling menimpa.</p>
+        </div>
+        <div class="card">
+          <h3>Spotlight Melayang & System Tray</h3>
+          <p>Tekan Alt+Space atau Alt+Shift+Space dari aplikasi mana saja untuk tanya cepat, terjemahkan clipboard, atau merangkum tanpa keluar dari pekerjaan.</p>
+        </div>
+        <div class="card">
+          <h3>Batch File & Browser Extension</h3>
+          <p>Rapikan atau gabungkan file folder dengan preview rencana aman sebelum eksekusi, plus ekstensi Side Panel 1-klik untuk meringkas tab browser.</p>
+        </div>
+        <div class="card">
+          <h3>Aturan Otomatis per Proyek</h3>
+          <p>Otomatis membaca file .omni-rules.md atau AGENTS.md di folder kerja aktif, lengkap dengan Local RAG dan Python Data Sandbox untuk hitungan presisi.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="keamanan">
+      <h2>Keamanan lokal tanpa kompromi</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>Anti-CSRF & Anti-DNS-Rebinding</h3>
+          <p>Server lokal menolak permintaan dari origin atau host eksternal secara ketat (HTTP 403) dan menambahkan header keamanan standar.</p>
+        </div>
+        <div class="card">
+          <h3>Verifikasi SHA-256 & Kunci Update</h3>
+          <p>Auto-updater terkunci hanya pada rilis resmi GitHub NourAnisa/omni-agent, dan skrip install memverifikasi hash SHA-256 setiap file.</p>
+        </div>
+        <div class="card">
+          <h3>Proteksi SSRF & Path Traversal</h3>
+          <p>Akses jaringan internal/metadata diblokir otomatis, dan seluruh operasi file terkunci ketat di dalam folder kerja yang Anda pilih.</p>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <span>Omni Agent · Dibuat dengan Rust oleh NourAnisa</span>
+      <span>Lisensi MIT · <a href="https://github.com/NourAnisa/omni-agent" target="_blank" rel="noreferrer">github.com/NourAnisa/omni-agent</a></span>
+    </footer>
+  </main>
+
+  <script>
+    const cmds = {
+      "win-ps": {
+        cmd: "irm https://raw.githubusercontent.com/NourAnisa/omni-agent/main/install.ps1 | iex",
+        note: "Bebas peringatan browser, otomatis verifikasi SHA-256, dan langsung memasang shortcut Desktop & Start Menu."
+      },
+      "win-scoop": {
+        cmd: "scoop bucket add omni https://github.com/NourAnisa/omni-agent && scoop install omni/omni-agent",
+        note: "Install dan perbarui otomatis lewat Scoop Package Manager tanpa membuka browser."
+      },
+      "unix": {
+        cmd: "curl -fsSL https://raw.githubusercontent.com/NourAnisa/omni-agent/main/install.sh | bash",
+        note: "Kompilasi native cepat untuk macOS (.app bundle) dan Linux (.desktop launcher)."
+      }
+    };
+    const tabs = document.querySelectorAll(".os-tab");
+    const cmdEl = document.getElementById("install-cmd");
+    const noteEl = document.getElementById("install-note");
+    const copyBtn = document.getElementById("btn-copy");
+
+    function selectOs(key) {
+      tabs.forEach(t => t.classList.toggle("active", t.dataset.os === key));
+      cmdEl.textContent = cmds[key].cmd;
+      noteEl.textContent = cmds[key].note;
+    }
+    tabs.forEach(t => t.addEventListener("click", () => selectOs(t.dataset.os)));
+    if (navigator.platform && !/Win/i.test(navigator.platform)) selectOs("unix");
+
+    copyBtn.addEventListener("click", () => {
+      navigator.clipboard?.writeText(cmdEl.textContent).then(() => {
+        copyBtn.textContent = "Tersalin";
+        setTimeout(() => (copyBtn.textContent = "Salin"), 1600);
+      });
+    });
+  </script>
+</body>
+</html>

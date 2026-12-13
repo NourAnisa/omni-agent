@@ -1430,6 +1430,72 @@ async fn gdrive_restore_handler(
 }
 
 #[derive(Debug, Deserialize)]
+struct GDriveUploadDocReq {
+    filename: String,
+    content: String,
+    #[serde(default)]
+    mime_type: Option<String>,
+    #[serde(default)]
+    account_id: Option<String>,
+}
+
+async fn gdrive_upload_doc_handler(
+    Json(req): Json<GDriveUploadDocReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let mime = req.mime_type.as_deref().unwrap_or("text/markdown");
+    let res = gdrive::upload_doc_to_gdrive(
+        &req.filename,
+        &req.content,
+        mime,
+        req.account_id.as_deref(),
+    )
+    .await
+    .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    Ok(Json(res))
+}
+
+#[derive(Debug, Deserialize)]
+struct BatchPreviewReq {
+    mode: String,
+    #[serde(default)]
+    prefix: Option<String>,
+    #[serde(default)]
+    ext_filter: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BatchExecuteReq {
+    items: Vec<extras::BatchActionItem>,
+}
+
+async fn batch_preview_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<BatchPreviewReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let ws = state.workspace_dir.lock().await.clone();
+    let plan = extras::batch_preview(&ws, &req.mode, req.prefix.as_deref(), req.ext_filter.as_deref())
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(serde_json::json!({
+        "workspace": ws.display().to_string(),
+        "count": plan.len(),
+        "items": plan
+    })))
+}
+
+async fn batch_execute_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<BatchExecuteReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let ws = state.workspace_dir.lock().await.clone();
+    let count = extras::batch_execute(&ws, &req.items)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(serde_json::json!({
+        "executed": true,
+        "count": count
+    })))
+}
+
+#[derive(Debug, Deserialize)]
 struct FeedbackRequest {
     spec: String,
     rating: i8, // +1 for 👍, -1 for 👎
@@ -1740,6 +1806,9 @@ pub async fn build_router(
         .route("/api/gdrive/status", get(gdrive_status_handler))
         .route("/api/gdrive/sync", post(gdrive_sync_handler))
         .route("/api/gdrive/restore", post(gdrive_restore_handler))
+        .route("/api/gdrive/upload-doc", post(gdrive_upload_doc_handler))
+        .route("/api/batch/preview", post(batch_preview_handler))
+        .route("/api/batch/execute", post(batch_execute_handler))
         .route("/api/feedback", post(feedback_handler))
         .route("/api/lan-info", get(lan_info_handler))
         .route("/api/update-check", get(update_check_handler))

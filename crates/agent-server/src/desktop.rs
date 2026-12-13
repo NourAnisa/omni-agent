@@ -62,6 +62,240 @@ fn load_native_window_icon() -> Option<tao::window::Icon> {
 #[derive(Debug, Clone, Copy)]
 enum UserEvent {
     ToggleWindow,
+    ToggleSpotlight,
+    ShowWindow,
+    QuitApp,
+}
+
+#[cfg(target_os = "windows")]
+static TRAY_PROXY: std::sync::OnceLock<tao::event_loop::EventLoopProxy<UserEvent>> =
+    std::sync::OnceLock::new();
+
+#[cfg(target_os = "windows")]
+fn spawn_windows_system_tray(proxy: tao::event_loop::EventLoopProxy<UserEvent>) {
+    let _ = TRAY_PROXY.set(proxy);
+
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+    #[repr(C)]
+    struct Msg {
+        hwnd: isize,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        time: u32,
+        pt: Point,
+        lprivate: u32,
+    }
+    #[repr(C)]
+    struct WndClassW {
+        style: u32,
+        lpfn_wnd_proc: unsafe extern "system" fn(isize, u32, usize, isize) -> isize,
+        cb_cls_extra: i32,
+        cb_wnd_extra: i32,
+        h_instance: isize,
+        h_icon: isize,
+        h_cursor: isize,
+        hbr_background: isize,
+        lpsz_menu_name: *const u16,
+        lpsz_class_name: *const u16,
+    }
+    #[repr(C)]
+    struct NotifyIconDataW {
+        cb_size: u32,
+        hwnd: isize,
+        u_id: u32,
+        u_flags: u32,
+        u_callback_message: u32,
+        h_icon: isize,
+        sz_tip: [u16; 128],
+    }
+
+    const WM_APP_TRAY: u32 = 0x8001;
+    const WM_LBUTTONUP: isize = 0x0202;
+    const WM_LBUTTONDBLCLK: isize = 0x0203;
+    const WM_RBUTTONUP: isize = 0x0205;
+    const WM_COMMAND: u32 = 0x0111;
+    const NIM_ADD: u32 = 0x0000_0000;
+    const NIF_MESSAGE: u32 = 0x0000_0001;
+    const NIF_ICON: u32 = 0x0000_0002;
+    const NIF_TIP: u32 = 0x0000_0004;
+    const MF_STRING: u32 = 0x0000_0000;
+    const TPM_RIGHTBUTTON: u32 = 0x0002;
+    const IDM_OPEN: usize = 1001;
+    const IDM_SPOTLIGHT: usize = 1002;
+    const IDM_QUIT: usize = 1003;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(lp_module_name: *const u16) -> isize;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn RegisterClassW(lp_wnd_class: *const WndClassW) -> u16;
+        fn CreateWindowExW(
+            dw_ex_style: u32,
+            lp_class_name: *const u16,
+            lp_window_name: *const u16,
+            dw_style: u32,
+            x: i32,
+            y: i32,
+            n_width: i32,
+            n_height: i32,
+            hwnd_parent: isize,
+            h_menu: isize,
+            h_instance: isize,
+            lp_param: *mut core::ffi::c_void,
+        ) -> isize;
+        fn DefWindowProcW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize;
+        fn LoadIconW(h_instance: isize, lp_icon_name: *const u16) -> isize;
+        fn CreatePopupMenu() -> isize;
+        fn AppendMenuW(h_menu: isize, u_flags: u32, u_id: usize, lp_new_item: *const u16) -> i32;
+        fn GetCursorPos(lp_point: *mut Point) -> i32;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+        fn TrackPopupMenu(
+            h_menu: isize,
+            u_flags: u32,
+            x: i32,
+            y: i32,
+            n_reserved: i32,
+            hwnd: isize,
+            prc_rect: *const core::ffi::c_void,
+        ) -> i32;
+        fn DestroyMenu(h_menu: isize) -> i32;
+        fn GetMessageW(lp_msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32;
+        fn TranslateMessage(lp_msg: *const Msg) -> i32;
+        fn DispatchMessageW(lp_msg: *const Msg) -> isize;
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn Shell_NotifyIconW(dw_message: u32, lp_data: *const NotifyIconDataW) -> i32;
+    }
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    unsafe extern "system" fn tray_wnd_proc(
+        hwnd: isize,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize {
+        if msg == WM_APP_TRAY {
+            if lparam == WM_LBUTTONUP || lparam == WM_LBUTTONDBLCLK {
+                if let Some(p) = TRAY_PROXY.get() {
+                    let _ = p.send_event(UserEvent::ShowWindow);
+                }
+                return 0;
+            } else if lparam == WM_RBUTTONUP {
+                let hmenu = CreatePopupMenu();
+                if hmenu != 0 {
+                    let s1 = to_wide("Buka Omni Agent");
+                    let s2 = to_wide("Spotlight Cepat (Alt+Shift+Space)");
+                    let s3 = to_wide("Keluar Omni Agent");
+                    AppendMenuW(hmenu, MF_STRING, IDM_OPEN, s1.as_ptr());
+                    AppendMenuW(hmenu, MF_STRING, IDM_SPOTLIGHT, s2.as_ptr());
+                    AppendMenuW(hmenu, MF_STRING, IDM_QUIT, s3.as_ptr());
+                    let mut pt = Point { x: 0, y: 0 };
+                    GetCursorPos(&mut pt);
+                    SetForegroundWindow(hwnd);
+                    TrackPopupMenu(hmenu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, core::ptr::null());
+                    DestroyMenu(hmenu);
+                }
+                return 0;
+            }
+        } else if msg == WM_COMMAND {
+            let cmd = wparam & 0xFFFF;
+            if let Some(p) = TRAY_PROXY.get() {
+                match cmd {
+                    IDM_OPEN => {
+                        let _ = p.send_event(UserEvent::ShowWindow);
+                    }
+                    IDM_SPOTLIGHT => {
+                        let _ = p.send_event(UserEvent::ToggleSpotlight);
+                    }
+                    IDM_QUIT => {
+                        let _ = p.send_event(UserEvent::QuitApp);
+                    }
+                    _ => {}
+                }
+            }
+            return 0;
+        }
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+
+    std::thread::spawn(move || unsafe {
+        let hinst = GetModuleHandleW(core::ptr::null());
+        let cls = to_wide("OmniAgentTrayClass");
+        let wc = WndClassW {
+            style: 0,
+            lpfn_wnd_proc: tray_wnd_proc,
+            cb_cls_extra: 0,
+            cb_wnd_extra: 0,
+            h_instance: hinst,
+            h_icon: 0,
+            h_cursor: 0,
+            hbr_background: 0,
+            lpsz_menu_name: core::ptr::null(),
+            lpsz_class_name: cls.as_ptr(),
+        };
+        RegisterClassW(&wc);
+        let hwnd = CreateWindowExW(
+            0,
+            cls.as_ptr(),
+            cls.as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            hinst,
+            core::ptr::null_mut(),
+        );
+        if hwnd == 0 {
+            return;
+        }
+        // Load embedded PE icon resource ID 1 (fallback to standard app icon IDI_APPLICATION = 32512)
+        let mut hicon = LoadIconW(hinst, 1usize as *const u16);
+        if hicon == 0 {
+            hicon = LoadIconW(0, 32512usize as *const u16);
+        }
+        let mut tip = [0u16; 128];
+        for (i, ch) in "Omni Agent (Alt+Space)".encode_utf16().take(127).enumerate() {
+            tip[i] = ch;
+        }
+        let nid = NotifyIconDataW {
+            cb_size: std::mem::size_of::<NotifyIconDataW>() as u32,
+            hwnd,
+            u_id: 1,
+            u_flags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            u_callback_message: WM_APP_TRAY,
+            h_icon: hicon,
+            sz_tip: tip,
+        };
+        Shell_NotifyIconW(NIM_ADD, &nid);
+
+        let mut msg = Msg {
+            hwnd: 0,
+            message: 0,
+            wparam: 0,
+            lparam: 0,
+            time: 0,
+            pt: Point { x: 0, y: 0 },
+            lprivate: 0,
+        };
+        while GetMessageW(&mut msg, 0, 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    });
 }
 
 #[cfg(target_os = "windows")]
@@ -88,12 +322,15 @@ fn spawn_global_alt_space_hotkey(proxy: tao::event_loop::EventLoopProxy<UserEven
     }
 
     const MOD_ALT: u32 = 0x0001;
+    const MOD_SHIFT: u32 = 0x0004;
     const MOD_NOREPEAT: u32 = 0x4000;
     const VK_SPACE: u32 = 0x20;
     const WM_HOTKEY: u32 = 0x0312;
 
     std::thread::spawn(move || unsafe {
-        if RegisterHotKey(0, 1, MOD_ALT | MOD_NOREPEAT, VK_SPACE) == 0 {
+        let ok1 = RegisterHotKey(0, 1, MOD_ALT | MOD_NOREPEAT, VK_SPACE) != 0;
+        let ok2 = RegisterHotKey(0, 2, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_SPACE) != 0;
+        if !ok1 && !ok2 {
             return;
         }
         let mut msg = Msg {
@@ -106,8 +343,12 @@ fn spawn_global_alt_space_hotkey(proxy: tao::event_loop::EventLoopProxy<UserEven
             lprivate: 0,
         };
         while GetMessageW(&mut msg, 0, 0, 0) > 0 {
-            if msg.message == WM_HOTKEY && msg.wparam == 1 {
-                let _ = proxy.send_event(UserEvent::ToggleWindow);
+            if msg.message == WM_HOTKEY {
+                if msg.wparam == 1 {
+                    let _ = proxy.send_event(UserEvent::ToggleWindow);
+                } else if msg.wparam == 2 {
+                    let _ = proxy.send_event(UserEvent::ToggleSpotlight);
+                }
             }
         }
     });
@@ -123,12 +364,13 @@ fn run_native_window(url: String) -> Result<()> {
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
-    spawn_global_alt_space_hotkey(proxy);
+    spawn_global_alt_space_hotkey(proxy.clone());
+    spawn_windows_system_tray(proxy);
 
     let mut builder = WindowBuilder::new()
-        .with_title("Omni Agent — Unified Rust AI (Alt+Space)")
+        .with_title("Omni Agent")
         .with_inner_size(LogicalSize::new(1320.0, 840.0))
-        .with_min_inner_size(LogicalSize::new(760.0, 520.0));
+        .with_min_inner_size(LogicalSize::new(560.0, 360.0));
 
     let native_icon = load_native_window_icon();
     if let Some(icon) = native_icon.clone() {
@@ -150,10 +392,11 @@ fn run_native_window(url: String) -> Result<()> {
     let _ = std::fs::create_dir_all(&webview_data_dir);
     std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &webview_data_dir);
     let mut web_context = wry::WebContext::new(Some(webview_data_dir));
-    let _webview = WebViewBuilder::with_web_context(&mut web_context)
+    let webview = WebViewBuilder::with_web_context(&mut web_context)
         .with_url(&url)
         .build(&window)?;
 
+    let mut is_mini_spotlight = false;
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
@@ -161,6 +404,15 @@ fn run_native_window(url: String) -> Result<()> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
+                // Minimize smoothly to Windows System Tray so Alt+Space remains instant (<0.1s)
+                window.set_visible(false);
+            }
+            Event::UserEvent(UserEvent::ShowWindow) => {
+                window.set_minimized(false);
+                window.set_visible(true);
+                window.set_focus();
+            }
+            Event::UserEvent(UserEvent::QuitApp) => {
                 *control_flow = ControlFlow::Exit;
             }
             Event::UserEvent(UserEvent::ToggleWindow) => {
@@ -173,6 +425,25 @@ fn run_native_window(url: String) -> Result<()> {
                 } else {
                     window.set_focus();
                 }
+            }
+            Event::UserEvent(UserEvent::ToggleSpotlight) => {
+                is_mini_spotlight = !is_mini_spotlight;
+                window.set_minimized(false);
+                window.set_visible(true);
+                if is_mini_spotlight {
+                    window.set_always_on_top(true);
+                    window.set_inner_size(LogicalSize::new(660.0, 440.0));
+                    let _ = webview.evaluate_script(
+                        "window.__omniOpenSpotlight && window.__omniOpenSpotlight(true);",
+                    );
+                } else {
+                    window.set_always_on_top(false);
+                    window.set_inner_size(LogicalSize::new(1320.0, 840.0));
+                    let _ = webview.evaluate_script(
+                        "window.__omniOpenSpotlight && window.__omniOpenSpotlight(false);",
+                    );
+                }
+                window.set_focus();
             }
             _ => {}
         }

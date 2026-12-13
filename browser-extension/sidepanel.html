@@ -24,31 +24,35 @@
   <main id="view-chat" class="view active">
     <div class="controls">
       <label class="role-wrap">
-        <span>Role</span>
+        <span>Fokus</span>
         <select id="role-select">
-          <option value="coding">coding</option>
-          <option value="reasoning">reasoning</option>
-          <option value="fast">fast</option>
-          <option value="vision">vision</option>
-          <option value="long_ctx">long_ctx</option>
+          <option value="fast">Cepat</option>
+          <option value="coding">Coding</option>
+          <option value="reasoning">Analisis</option>
+          <option value="vision">Visual</option>
         </select>
       </label>
       <label class="toggle">
         <input type="checkbox" id="include-context" checked />
-        <span>Active Tab Context</span>
+        <span>Baca Tab Aktif</span>
       </label>
+    </div>
+
+    <div class="quick-actions">
+      <button type="button" id="btn-ext-summarize" class="qpill">Ringkas Halaman</button>
+      <button type="button" id="btn-ext-youtube" class="qpill">Ringkas YouTube</button>
+      <button type="button" id="btn-ext-translate" class="qpill">Terjemahkan (ID)</button>
     </div>
 
     <section id="messages" class="messages">
       <div class="msg system">
-        Connected to your local Rust <code>omni-server</code>. Start it with
-        <code>cargo run -p agent-server</code>.
+        Terhubung ke Omni Agent lokal. Klik salah satu tombol di atas untuk langsung meringkas tab atau video YouTube yang sedang dibuka.
       </div>
     </section>
 
     <form id="chat-form" class="composer">
-      <textarea id="prompt-input" rows="2" placeholder="Ask Omni Agent (Ctrl+Enter to send)..."></textarea>
-      <button type="submit" id="send-btn">Send</button>
+      <textarea id="prompt-input" rows="2" placeholder="Tanya soal halaman ini (Ctrl+Enter)..."></textarea>
+      <button type="submit" id="send-btn">Kirim</button>
     </form>
   </main>
 

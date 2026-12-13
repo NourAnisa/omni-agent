@@ -341,8 +341,66 @@ pub fn build_full_backup_json(root: &Path, config_path: &Path) -> serde_json::Va
     })
 }
 
+fn merge_jsonl_lines(local: &str, remote: &str) -> String {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for src in [local, remote] {
+        for line in src.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if seen.insert(trimmed.to_string()) {
+                out.push(trimmed.to_string());
+            }
+        }
+    }
+    if out.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", out.join("\n"))
+    }
+}
+
+fn merge_markdown_notes(local: &str, remote: &str) -> String {
+    let l = local.trim();
+    let r = remote.trim();
+    if l.is_empty() {
+        return r.to_string();
+    }
+    if r.is_empty() || l == r {
+        return l.to_string();
+    }
+    let existing: std::collections::HashSet<&str> = l
+        .lines()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut additions = Vec::new();
+    for line in r.lines() {
+        let t = line.trim();
+        if !t.is_empty() && !existing.contains(t) {
+            additions.push(line);
+        }
+    }
+    if additions.is_empty() {
+        l.to_string()
+    } else {
+        format!("{l}\n\n{}\n", additions.join("\n"))
+    }
+}
+
 /// Restore sessions, memory, and skills safely from backup JSON.
+/// When `smart_merge` is true, existing local sessions and memory notes are merged instead of overwritten.
 pub fn restore_full_backup_json(root: &Path, data: &serde_json::Value) -> Result<(usize, usize)> {
+    restore_full_backup_json_mode(root, data, true)
+}
+
+pub fn restore_full_backup_json_mode(
+    root: &Path,
+    data: &serde_json::Value,
+    smart_merge: bool,
+) -> Result<(usize, usize)> {
     fs::create_dir_all(root.join("skills").join("learned"))?;
     fs::create_dir_all(root.join("identity"))?;
     fs::create_dir_all(root.join("sessions"))?;
@@ -357,8 +415,15 @@ pub fn restore_full_backup_json(root: &Path, data: &serde_json::Value) -> Result
     ] {
         if let Some(txt) = data.get(key).and_then(|v| v.as_str()) {
             if !txt.is_empty() {
-                let _ = fs::write(root.join("identity").join(fname), txt);
-                let _ = fs::write(root.join(fname), txt);
+                let id_path = root.join("identity").join(fname);
+                let final_txt = if smart_merge && id_path.exists() {
+                    let local_txt = fs::read_to_string(&id_path).unwrap_or_default();
+                    merge_markdown_notes(&local_txt, txt)
+                } else {
+                    txt.to_string()
+                };
+                let _ = fs::write(&id_path, &final_txt);
+                let _ = fs::write(root.join(fname), &final_txt);
                 restored_files += 1;
             }
         }
@@ -371,7 +436,14 @@ pub fn restore_full_backup_json(root: &Path, data: &serde_json::Value) -> Result
                     .file_name()
                     .and_then(|s| s.to_str())
                     .unwrap_or("restored.md");
-                fs::write(root.join("skills").join("learned").join(safe_name), txt)?;
+                let target = root.join("skills").join("learned").join(safe_name);
+                if smart_merge && target.exists() {
+                    let local_txt = fs::read_to_string(&target).unwrap_or_default();
+                    if local_txt.len() >= txt.len() {
+                        continue;
+                    }
+                }
+                fs::write(target, txt)?;
                 restored_files += 1;
             }
         }
@@ -380,7 +452,6 @@ pub fn restore_full_backup_json(root: &Path, data: &serde_json::Value) -> Result
     if let Some(sessions) = data.get("sessions").and_then(|v| v.as_object()) {
         for (sid, val) in sessions {
             if let Some(txt) = val.as_str() {
-                // Sanitize session ID: only allow alphanumeric, '-', '_'
                 let safe_sid: String = sid
                     .chars()
                     .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
@@ -390,7 +461,14 @@ pub fn restore_full_backup_json(root: &Path, data: &serde_json::Value) -> Result
                 }
                 let sdir = root.join("sessions").join(&safe_sid);
                 fs::create_dir_all(&sdir)?;
-                fs::write(sdir.join("transcript.jsonl"), txt)?;
+                let tpath = sdir.join("transcript.jsonl");
+                let final_jsonl = if smart_merge && tpath.exists() {
+                    let local_jsonl = fs::read_to_string(&tpath).unwrap_or_default();
+                    merge_jsonl_lines(&local_jsonl, txt)
+                } else {
+                    txt.to_string()
+                };
+                fs::write(tpath, final_jsonl)?;
                 restored_sessions += 1;
             }
         }
@@ -411,6 +489,24 @@ pub async fn sync_to_gdrive(
     let (email, access_token) = get_fresh_access_token(&client, account_id).await?;
     let folder_id = find_or_create_backup_folder(&client, &access_token).await?;
     let existing_file_id = find_backup_file_id(&client, &access_token, &folder_id).await?;
+
+    // Smart Two-Way Merge: if a backup already exists on Google Drive, pull & merge remote
+    // sessions/memory into local first so multi-PC usage NEVER overwrites another PC's chats!
+    let mut merged_from_drive = false;
+    let mut merged_sessions = 0usize;
+    if let Some(ref fid) = existing_file_id {
+        let dl_url = format!("https://www.googleapis.com/drive/v3/files/{}?alt=media", fid);
+        if let Ok(dl_resp) = client.get(&dl_url).bearer_auth(&access_token).send().await {
+            if dl_resp.status().is_success() {
+                if let Ok(remote_data) = dl_resp.json::<serde_json::Value>().await {
+                    if let Ok((_, ms)) = restore_full_backup_json_mode(root, &remote_data, true) {
+                        merged_from_drive = true;
+                        merged_sessions = ms;
+                    }
+                }
+            }
+        }
+    }
 
     let payload = build_full_backup_json(root, config_path);
     let sessions_count = payload["sessions"].as_object().map(|m| m.len()).unwrap_or(0);
@@ -469,6 +565,8 @@ pub async fn sync_to_gdrive(
 
     Ok(serde_json::json!({
         "synced": true,
+        "smart_merged": merged_from_drive,
+        "merged_sessions": merged_sessions,
         "email": email,
         "folder": BACKUP_FOLDER_NAME,
         "file": BACKUP_FILE_NAME,
@@ -508,5 +606,70 @@ pub async fn restore_from_gdrive(
         "email": email,
         "files_count": files_count,
         "sessions_count": sessions_count
+    }))
+}
+
+/// Upload an exported chat document (Markdown/HTML/Text) directly into `My Drive / OmniAgent-Backup`.
+pub async fn upload_doc_to_gdrive(
+    filename: &str,
+    content: &str,
+    mime_type: &str,
+    account_id: Option<&str>,
+) -> Result<serde_json::Value> {
+    let safe_name: String = filename
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(*c, '.' | '-' | '_' | ' '))
+        .collect();
+    let final_name = if safe_name.trim().is_empty() {
+        format!("omni-chat-{}.md", chrono::Utc::now().format("%Y%m%d-%H%M%S"))
+    } else {
+        safe_name.trim().to_string()
+    };
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()?;
+    let (email, access_token) = get_fresh_access_token(&client, account_id).await?;
+    let folder_id = find_or_create_backup_folder(&client, &access_token).await?;
+
+    let boundary = "omni_agent_doc_boundary_2026";
+    let meta = serde_json::json!({
+        "name": final_name,
+        "parents": [folder_id]
+    })
+    .to_string();
+    let mut body = Vec::new();
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n--{boundary}\r\nContent-Type: {mime_type}\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(content.as_bytes());
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let resp = client
+        .post("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart")
+        .bearer_auth(&access_token)
+        .header(
+            "Content-Type",
+            format!("multipart/related; boundary={boundary}"),
+        )
+        .body(body)
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        let st = resp.status();
+        let txt = resp.text().await.unwrap_or_default();
+        return Err(anyhow!("Gagal unggah dokumen ke Google Drive ({st}): {txt}"));
+    }
+    let created: serde_json::Value = resp.json().await?;
+    Ok(serde_json::json!({
+        "uploaded": true,
+        "email": email,
+        "folder": BACKUP_FOLDER_NAME,
+        "file": final_name,
+        "file_id": created["id"].as_str().unwrap_or_default(),
+        "bytes": content.len()
     }))
 }

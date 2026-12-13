@@ -81,7 +81,11 @@ async function refreshProviders() {
       const p = providers[name];
       const item = document.createElement("div");
       item.className = "provider-item";
-      item.innerHTML = `<strong>${name}</strong><br/>${p.base_url} (native_tools: ${p.native_tools})`;
+      const strong = document.createElement("strong");
+      strong.textContent = name;
+      item.appendChild(strong);
+      item.appendChild(document.createElement("br"));
+      item.appendChild(document.createTextNode(`${p.base_url} (tools: ${p.native_tools})`));
       container.appendChild(item);
     }
   } catch (_) {
@@ -107,7 +111,29 @@ async function getActiveTabContext() {
   }
 }
 
+async function runQuickPageAction(kind) {
+  const ctx = await getActiveTabContext();
+  if (!ctx || !ctx.url) {
+    appendMessage("system", "Tidak dapat membaca tab aktif saat ini.");
+    return;
+  }
+  let prompt = "";
+  if (kind === "youtube") {
+    prompt = `Ringkas video YouTube ini secara terstruktur dengan poin-poin penting dan timestamp: ${ctx.url}`;
+  } else if (kind === "translate") {
+    prompt = `Terjemahkan poin-poin utama halaman "${ctx.title || ctx.url}" ke Bahasa Indonesia yang rapi dan mudah dipahami.`;
+  } else {
+    prompt = `Ringkas isi utama halaman "${ctx.title || ctx.url}" dalam 5 poin penting yang singkat dan jelas.`;
+  }
+  $("prompt-input").value = prompt;
+  $("chat-form").requestSubmit();
+}
+
 function bindForms() {
+  $("btn-ext-summarize")?.addEventListener("click", () => runQuickPageAction("summarize"));
+  $("btn-ext-youtube")?.addEventListener("click", () => runQuickPageAction("youtube"));
+  $("btn-ext-translate")?.addEventListener("click", () => runQuickPageAction("translate"));
+
   $("prompt-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
@@ -131,6 +157,7 @@ function bindForms() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt,
+          message: prompt,
           role: $("role-select").value,
           page_context: pageContext
         })

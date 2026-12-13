@@ -1,13 +1,13 @@
 :root {
-  --bg: #0f1115;
-  --surface: #171a21;
-  --border: #262b36;
-  --text: #e7eaf0;
-  --muted: #939bb0;
-  --accent: #d95d2b;
-  --accent-hover: #ef6f3b;
-  --ok: #38c172;
-  --err: #e3342f;
+  --bg: #141413;
+  --surface: #1c1b19;
+  --border: #2c2b28;
+  --text: #eceae4;
+  --muted: #9a978f;
+  --accent: #d96b43;
+  --accent-hover: #e47c56;
+  --ok: #5cb87a;
+  --err: #e05d5d;
 }
 
 * { box-sizing: border-box; }
@@ -58,6 +58,27 @@ body {
   padding: 8px 12px;
   border-bottom: 1px solid var(--border);
   font-size: 12px;
+}
+.quick-actions {
+  display: flex;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.qpill {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.qpill:hover {
+  border-color: var(--accent);
+  background: #242320;
 }
 .role-wrap { display: flex; align-items: center; gap: 6px; }
 select, input[type="text"], textarea {

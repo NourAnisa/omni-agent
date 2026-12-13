@@ -85,6 +85,23 @@ impl MemoryStore {
             workspace_dir.display()
         );
 
+        // Auto-load per-folder workspace rules (.omni-rules.md, .cursorrules, or AGENTS.md)
+        for rule_file in [".omni-rules.md", ".cursorrules", "AGENTS.md"] {
+            let rp = workspace_dir.join(rule_file);
+            if rp.is_file() {
+                if let Ok(rule_txt) = fs::read_to_string(&rp) {
+                    let trimmed = rule_txt.trim();
+                    if !trimmed.is_empty() {
+                        let clipped: String = trimmed.chars().take(6000).collect();
+                        prompt.push_str(&format!(
+                            "\n## Workspace Rules ({rule_file})\n{clipped}\n"
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
+
         if !skills.is_empty() {
             prompt.push_str("\n## Available Learned & Builtin Skills\n");
             for (name, path) in skills {

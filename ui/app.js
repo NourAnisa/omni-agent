@@ -322,7 +322,12 @@ function bindActions() {
       localStorage.setItem("omni_gdrive_autosync", autoSyncCb.checked ? "1" : "0");
     });
   }
-  loadGDriveStatus();
+  loadGDriveStatus().then(() => {
+    if (localStorage.getItem("omni_gdrive_autosync") === "1") {
+      syncToGDrive(true);
+    }
+  });
+  bindSpotlightAndBatch();
   $("btn-backup-restore")?.addEventListener("click", () => $("backup-restore-input")?.click());
   $("backup-restore-input")?.addEventListener("change", restoreBrainBackup);
   $("btn-preview-close")?.addEventListener("click", () => $("preview-modal")?.classList.add("hidden"));
@@ -1982,8 +1987,8 @@ async function restoreFromGDrive() {
   const stEl = $("gdrive-status-text");
   const sel = $("gdrive-account-select");
   const accountId = sel?.value || localStorage.getItem("omni_gdrive_account") || null;
-  if (!confirm("Pulihkan riwayat chat & memori dari Google Drive ke PC ini?")) return;
-  if (stEl) stEl.textContent = "Mengunduh backup dari Google Drive...";
+  if (!confirm("Gabungkan (Smart Merge) riwayat chat & memori dari Google Drive ke PC ini?")) return;
+  if (stEl) stEl.textContent = "Mengunduh & menggabungkan backup dari Google Drive...";
   try {
     const res = await fetch("/api/gdrive/restore", {
       method: "POST",
@@ -1993,11 +1998,181 @@ async function restoreFromGDrive() {
     if (!res.ok) throw new Error(await res.text());
     const d = await res.json();
     if (stEl) {
-      stEl.textContent = `Berhasil dipulihkan dari ${d.email} (${d.sessions_count} riwayat chat, ${d.files_count} file memori).`;
+      stEl.textContent = `Smart Merge berhasil dari ${d.email} (${d.sessions_count} riwayat chat digabung, ${d.files_count} file memori).`;
     }
     loadMemory();
     loadSessions();
   } catch (err) {
     if (stEl) stEl.textContent = `Gagal pulihkan dari Google Drive: ${err.message}`;
+  }
+}
+
+let currentBatchPlan = [];
+
+function openSpotlight(forceState) {
+  const m = $("spotlight-modal");
+  if (!m) return;
+  const shouldOpen = typeof forceState === "boolean" ? forceState : m.classList.contains("hidden");
+  m.classList.toggle("hidden", !shouldOpen);
+  if (shouldOpen) {
+    setTimeout(() => $("spotlight-input")?.focus(), 40);
+  }
+}
+window.__omniOpenSpotlight = openSpotlight;
+
+function bindSpotlightAndBatch() {
+  $("btn-spotlight-open")?.addEventListener("click", () => {
+    $("plus-menu")?.classList.add("hidden");
+    openSpotlight(true);
+  });
+  $("btn-export-chat-md")?.addEventListener("click", () => {
+    $("options-menu")?.classList.add("hidden");
+    exportFullChatMarkdown(false);
+  });
+  $("btn-export-chat-gdrive")?.addEventListener("click", () => {
+    $("options-menu")?.classList.add("hidden");
+    exportFullChatMarkdown(true);
+  });
+  $("btn-spotlight-close")?.addEventListener("click", () => openSpotlight(false));
+  $("btn-spotlight-copy")?.addEventListener("click", () => {
+    const txt = $("spotlight-answer")?.textContent || "";
+    if (txt) navigator.clipboard?.writeText(txt).catch(() => {});
+  });
+  $("spotlight-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const inp = $("spotlight-input");
+    const ans = $("spotlight-answer");
+    const q = inp?.value.trim();
+    if (!q || !ans) return;
+    ans.textContent = "Memproses...";
+    try {
+      const res = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: q, role: "fast" })
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const d = await res.json();
+      ans.textContent = d.reply || "(Tidak ada jawaban)";
+      inp.value = "";
+    } catch (err) {
+      ans.textContent = `Error: ${err.message}`;
+    }
+  });
+
+  $("btn-batch-modal")?.addEventListener("click", () => {
+    $("plus-menu")?.classList.add("hidden");
+    $("batch-modal")?.classList.remove("hidden");
+  });
+  $("btn-batch-close")?.addEventListener("click", () => $("batch-modal")?.classList.add("hidden"));
+
+  $("btn-batch-preview")?.addEventListener("click", async () => {
+    const mode = $("batch-mode")?.value || "organize_by_type";
+    const prefix = $("batch-prefix")?.value.trim() || null;
+    const extFilter = $("batch-ext")?.value.trim() || null;
+    const box = $("batch-preview-list");
+    const st = $("batch-status");
+    const execBtn = $("btn-batch-execute");
+    if (st) st.textContent = "Memindai folder aktif...";
+    try {
+      const res = await fetch("/api/batch/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode, prefix, ext_filter: extFilter })
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const d = await res.json();
+      currentBatchPlan = d.items || [];
+      if (st) st.textContent = `${currentBatchPlan.length} file siap diproses di ${d.workspace}`;
+      if (!currentBatchPlan.length) {
+        if (box) box.textContent = "Tidak ada file yang cocok untuk diproses di folder aktif.";
+        if (execBtn) execBtn.disabled = true;
+      } else {
+        if (box) {
+          box.innerHTML = currentBatchPlan
+            .map((it) => `<div>[${escapeHtml(it.action)}] ${escapeHtml(it.from)} → <strong>${escapeHtml(it.to)}</strong></div>`)
+            .join("");
+        }
+        if (execBtn) execBtn.disabled = false;
+      }
+    } catch (err) {
+      if (st) st.textContent = `Error: ${err.message}`;
+    }
+  });
+
+  $("btn-batch-execute")?.addEventListener("click", async () => {
+    if (!currentBatchPlan.length) return;
+    if (!confirm(`Terapkan ${currentBatchPlan.length} perubahan file di folder aktif?`)) return;
+    const st = $("batch-status");
+    const execBtn = $("btn-batch-execute");
+    if (execBtn) execBtn.disabled = true;
+    if (st) st.textContent = "Menjalankan perubahan...";
+    try {
+      const res = await fetch("/api/batch/execute", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: currentBatchPlan })
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const d = await res.json();
+      if (st) st.textContent = `Selesai! ${d.count} file berhasil diproses.`;
+      currentBatchPlan = [];
+    } catch (err) {
+      if (st) st.textContent = `Gagal: ${err.message}`;
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      openSpotlight(false);
+      $("batch-modal")?.classList.add("hidden");
+    }
+  });
+}
+
+async function exportFullChatMarkdown(uploadToDrive = false) {
+  const rows = [...document.querySelectorAll("#chat-messages .msg")];
+  if (!rows.length) {
+    alert("Belum ada percakapan untuk diexport.");
+    return;
+  }
+  const title = $("topbar-title")?.textContent?.trim() || "Percakapan Omni Agent";
+  const lines = [`# ${title}`, `_Diekspor dari Omni Agent pada ${new Date().toLocaleString()}_`, ""];
+  for (const r of rows) {
+    const isUser = r.classList.contains("user");
+    const isAsst = r.classList.contains("assistant");
+    if (!isUser && !isAsst) continue;
+    const label = isUser ? "## Anda" : "## Omni Agent";
+    const bodyEl = r.querySelector(".msg-body") || r;
+    const text = (bodyEl.innerText || bodyEl.textContent || "").trim();
+    if (!text) continue;
+    lines.push(label, "", text, "");
+  }
+  const md = lines.join("\n");
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+  const fname = `omni-chat-${stamp}.md`;
+
+  if (!uploadToDrive) {
+    downloadBlob(md, fname, "text/markdown;charset=utf-8");
+    return;
+  }
+
+  try {
+    const accountId = $("gdrive-account-select")?.value || localStorage.getItem("omni_gdrive_account") || null;
+    const res = await fetch("/api/gdrive/upload-doc", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        filename: fname,
+        content: md,
+        mime_type: "text/markdown",
+        account_id: accountId
+      })
+    });
+    if (!res.ok) throw new Error(await res.text());
+    const d = await res.json();
+    alert(`Percakapan tersimpan ke Google Drive (${d.email}) di folder ${d.folder}/${d.file}!`);
+  } catch (err) {
+    alert(`Gagal simpan ke Google Drive: ${err.message}`);
   }
 }

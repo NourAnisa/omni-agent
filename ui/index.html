@@ -128,6 +128,8 @@
                   <button type="button" id="btn-screenshot" class="popover-item">Ambil tangkapan layar</button>
                   <button type="button" id="btn-clipboard" class="popover-item">Bantu teks dari clipboard</button>
                   <button type="button" id="btn-prompts" class="popover-item">Prompt tersimpan</button>
+                  <button type="button" id="btn-batch-modal" class="popover-item">Rapikan / gabung file folder (Preview aman)</button>
+                  <button type="button" id="btn-spotlight-open" class="popover-item">Spotlight cepat (Alt+Shift+Space)</button>
                 </div>
 
                 <!-- Clean "Opsi" Popover (advanced toggles tucked neatly away) -->
@@ -149,6 +151,8 @@
                     <span>Suara otomatis</span>
                     <button type="button" id="btn-handsfree" class="quiet-pill">Mati</button>
                   </div>
+                  <button type="button" id="btn-export-chat-md" class="popover-item">Export percakapan (Markdown)</button>
+                  <button type="button" id="btn-export-chat-gdrive" class="popover-item">Simpan percakapan ke Google Drive</button>
                   <button type="button" id="btn-open-settings-quick" class="popover-item">Kelola endpoint AI...</button>
                 </div>
 
@@ -469,13 +473,60 @@
   <div id="preview-modal" class="preview-modal hidden">
     <div class="preview-modal-card">
       <div class="preview-modal-head">
-        <strong>▶ Live Preview — Omni Agent Artifact</strong>
+        <strong>Live Preview — Omni Agent Artifact</strong>
         <div class="preview-modal-actions">
-          <button type="button" id="btn-preview-download" class="copy-btn">💾 Simpan HTML</button>
+          <button type="button" id="btn-preview-download" class="copy-btn">Simpan HTML</button>
           <button type="button" id="btn-preview-close" class="icon-btn" title="Tutup Preview">✕</button>
         </div>
       </div>
       <iframe id="preview-iframe" class="preview-iframe" sandbox="allow-scripts allow-forms"></iframe>
+    </div>
+  </div>
+
+  <!-- Mini Floating Spotlight Quick-Ask Modal (Alt+Shift+Space) -->
+  <div id="spotlight-modal" class="preview-modal hidden">
+    <div class="preview-modal-card" style="max-width:620px;height:auto;max-height:82vh;">
+      <div class="preview-modal-head">
+        <strong>Spotlight Cepat — Tanya Instan</strong>
+        <button type="button" id="btn-spotlight-close" class="icon-btn" title="Tutup (Esc)">✕</button>
+      </div>
+      <div style="padding:14px;display:flex;flex-direction:column;gap:10px;overflow-y:auto;">
+        <form id="spotlight-form" style="display:flex;gap:8px;">
+          <input id="spotlight-input" type="text" placeholder="Tanya apa saja, terjemahkan, atau hitung cepat..." style="flex:1;" autocomplete="off" />
+          <button type="submit" id="btn-spotlight-send" class="btn-primary">Tanya</button>
+        </form>
+        <div id="spotlight-answer" class="card" style="min-height:90px;max-height:300px;overflow-y:auto;white-space:pre-wrap;font-size:13.5px;line-height:1.55;">Ketik pertanyaan lalu tekan Enter. Tekan Alt+Shift+Space kapan saja untuk mode melayang.</div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button type="button" id="btn-spotlight-copy" class="btn-secondary">Salin Jawaban</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Batch File & Document Assistant Modal (Safe Preview First) -->
+  <div id="batch-modal" class="preview-modal hidden">
+    <div class="preview-modal-card" style="max-width:680px;height:auto;max-height:84vh;">
+      <div class="preview-modal-head">
+        <strong>Asisten Batch File & Dokumen (Preview Aman)</strong>
+        <button type="button" id="btn-batch-close" class="icon-btn" title="Tutup">✕</button>
+      </div>
+      <div style="padding:14px;display:flex;flex-direction:column;gap:10px;overflow-y:auto;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <select id="batch-mode" class="pill-select" style="flex:1;min-width:190px;">
+            <option value="organize_by_type">Rapikan file ke folder (Dokumen, Gambar, Data, Kode)</option>
+            <option value="sequential_rename">Beri nomor urut otomatis (001_..., 002_...)</option>
+            <option value="merge_docs">Gabungkan semua file CSV / Teks jadi 1 laporan</option>
+          </select>
+          <input id="batch-prefix" type="text" placeholder="Prefix opsional (misal: invoice)" style="width:160px;" />
+          <input id="batch-ext" type="text" placeholder="Filter ext (misal: csv, jpg)" style="width:140px;" />
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button type="button" id="btn-batch-preview" class="btn-secondary">Preview Rencana</button>
+          <button type="button" id="btn-batch-execute" class="btn-primary" disabled>Terapkan Perubahan</button>
+          <span id="batch-status" class="muted" style="font-size:12.5px;"></span>
+        </div>
+        <div id="batch-preview-list" class="card" style="max-height:280px;overflow-y:auto;font-family:var(--mono);font-size:12px;line-height:1.5;">Klik "Preview Rencana" untuk melihat daftar file yang akan diubah sebelum dieksekusi.</div>
+      </div>
     </div>
   </div>
 

@@ -568,3 +568,246 @@ pub fn decode_base64_payload(b64_or_data_url: &str) -> Result<Vec<u8>> {
         .decode(raw)
         .context("base64 dokumen tidak valid")
 }
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct BatchActionItem {
+    pub action: String, // "move" | "rename" | "merge"
+    pub from: String,
+    pub to: String,
+}
+
+fn classify_extension(ext: &str) -> &'static str {
+    match ext {
+        "pdf" | "doc" | "docx" | "ppt" | "pptx" | "txt" | "md" | "rtf" => "Dokumen",
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp" | "ico" => "Gambar",
+        "csv" | "xls" | "xlsx" | "json" | "xml" | "yaml" | "yml" | "sql" => "Data",
+        "rs" | "js" | "ts" | "py" | "html" | "css" | "go" | "java" | "c" | "cpp" => "Kode",
+        "mp4" | "mkv" | "mov" | "mp3" | "wav" | "flac" => "Media",
+        "zip" | "rar" | "7z" | "tar" | "gz" => "Arsip",
+        _ => "Lainnya",
+    }
+}
+
+fn is_protected_filename(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    low.starts_with('.')
+        || matches!(
+            low.as_str(),
+            "cargo.toml"
+                | "cargo.lock"
+                | "package.json"
+                | "package-lock.json"
+                | "readme.md"
+                | "license"
+                | "desktop.ini"
+                | "thumbs.db"
+        )
+        || low.ends_with(".exe")
+        || low.ends_with(".dll")
+        || low.ends_with(".bat")
+        || low.ends_with(".ps1")
+}
+
+/// Generate a safe, workspace-jailed preview plan without modifying any file on disk.
+pub fn batch_preview(
+    workspace: &std::path::Path,
+    mode: &str,
+    prefix: Option<&str>,
+    ext_filter: Option<&str>,
+) -> Result<Vec<BatchActionItem>> {
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(workspace)
+        .with_context(|| format!("Gagal membaca folder {}", workspace.display()))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
+    files.sort();
+
+    let ext_f = ext_filter
+        .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+
+    let mut plan = Vec::new();
+    match mode {
+        "organize_by_type" => {
+            for p in files {
+                let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if is_protected_filename(name) {
+                    continue;
+                }
+                let ext = p
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if let Some(ref f) = ext_f {
+                    if &ext != f {
+                        continue;
+                    }
+                }
+                let folder = classify_extension(&ext);
+                plan.push(BatchActionItem {
+                    action: "move".to_string(),
+                    from: name.to_string(),
+                    to: format!("{folder}/{name}"),
+                });
+            }
+        }
+        "sequential_rename" => {
+            let clean_prefix: String = prefix
+                .unwrap_or("")
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .collect();
+            let mut idx = 1usize;
+            for p in files {
+                let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if is_protected_filename(name) {
+                    continue;
+                }
+                let ext = p
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if let Some(ref f) = ext_f {
+                    if &ext != f {
+                        continue;
+                    }
+                }
+                let new_name = if clean_prefix.is_empty() {
+                    format!("{idx:03}_{name}")
+                } else if ext.is_empty() {
+                    format!("{clean_prefix}_{idx:03}")
+                } else {
+                    format!("{clean_prefix}_{idx:03}.{ext}")
+                };
+                if new_name != name {
+                    plan.push(BatchActionItem {
+                        action: "rename".to_string(),
+                        from: name.to_string(),
+                        to: new_name,
+                    });
+                    idx += 1;
+                }
+            }
+        }
+        "merge_docs" => {
+            let target_ext = ext_f.as_deref().unwrap_or("csv");
+            let out_name = if target_ext == "csv" {
+                "combined_report.csv"
+            } else {
+                "combined_report.md"
+            };
+            for p in files {
+                let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if name.eq_ignore_ascii_case(out_name) || is_protected_filename(name) {
+                    continue;
+                }
+                let ext = p
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if ext == target_ext || (target_ext == "txt" && (ext == "txt" || ext == "md")) {
+                    plan.push(BatchActionItem {
+                        action: "merge".to_string(),
+                        from: name.to_string(),
+                        to: out_name.to_string(),
+                    });
+                }
+            }
+        }
+        _ => return Err(anyhow!("Mode batch tidak dikenal: {mode}")),
+    }
+
+    Ok(plan)
+}
+
+/// Execute a previously previewed batch plan safely inside `workspace` (no path traversal allowed).
+pub fn batch_execute(workspace: &std::path::Path, items: &[BatchActionItem]) -> Result<usize> {
+    let mut done = 0usize;
+    let mut merge_buckets: std::collections::BTreeMap<String, Vec<std::path::PathBuf>> =
+        std::collections::BTreeMap::new();
+
+    let safe_rel = |rel: &str| -> Result<std::path::PathBuf> {
+        let p = std::path::Path::new(rel);
+        for comp in p.components() {
+            match comp {
+                std::path::Component::ParentDir
+                | std::path::Component::RootDir
+                | std::path::Component::Prefix(_) => {
+                    return Err(anyhow!("Path tidak diizinkan (traversal): {rel}"));
+                }
+                _ => {}
+            }
+        }
+        Ok(workspace.join(p))
+    };
+
+    for item in items {
+        let src = safe_rel(&item.from)?;
+        let dst = safe_rel(&item.to)?;
+        if !src.exists() || !src.is_file() {
+            continue;
+        }
+        match item.action.as_str() {
+            "move" | "rename" => {
+                if dst.exists() {
+                    continue;
+                }
+                if let Some(parent) = dst.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::rename(&src, &dst)?;
+                done += 1;
+            }
+            "merge" => {
+                merge_buckets
+                    .entry(item.to.clone())
+                    .or_default()
+                    .push(src);
+            }
+            _ => {}
+        }
+    }
+
+    for (out_rel, srcs) in merge_buckets {
+        let dst = safe_rel(&out_rel)?;
+        let is_csv = out_rel.to_ascii_lowercase().ends_with(".csv");
+        let mut combined = String::new();
+        for (i, src) in srcs.iter().enumerate() {
+            let txt = std::fs::read_to_string(src).unwrap_or_default();
+            if is_csv {
+                let mut lines = txt.lines();
+                if i == 0 {
+                    if let Some(hdr) = lines.next() {
+                        combined.push_str(hdr);
+                        combined.push('\n');
+                    }
+                } else {
+                    let _ = lines.next(); // skip duplicate CSV header
+                }
+                for l in lines {
+                    if !l.trim().is_empty() {
+                        combined.push_str(l);
+                        combined.push('\n');
+                    }
+                }
+            } else {
+                let name = src.file_name().and_then(|s| s.to_str()).unwrap_or("file");
+                combined.push_str(&format!("\n## {name}\n\n{txt}\n"));
+            }
+            done += 1;
+        }
+        std::fs::write(&dst, combined)?;
+    }
+
+    Ok(done)
+}
