@@ -261,9 +261,10 @@ impl AgentSession {
                     "{raw_input}\n\n[LIVE WEB / YOUTUBE CONTEXT — ALREADY FETCHED FOR YOU]\nUse the live content below directly to answer the user accurately; do NOT claim you cannot access links:{web_ctx}"
                 );
             }
-        } else if needs_live_web_search(&raw_input) {
+        } else if needs_deep_research(&raw_input) || needs_live_web_search(&raw_input) {
+            let is_deep = needs_deep_research(&raw_input);
             let query: String = raw_input.chars().take(180).collect();
-            if let Ok(out) = self
+            if let Ok(search_out) = self
                 .tools
                 .execute(
                     &self.ctx,
@@ -273,14 +274,116 @@ impl AgentSession {
                 .await
             {
                 tool_steps += 1;
+                if is_deep {
+                    // Deep Research (Perplexity style): fetch top 3 search result pages in parallel!
+                    let top_urls: Vec<String> =
+                        extract_urls(&search_out).into_iter().take(3).collect();
+                    let mut sources_block = String::new();
+                    let mut fetched_count = 0usize;
+                    let f0 = async {
+                        if let Some(u) = top_urls.first() {
+                            self.tools
+                                .execute(&self.ctx, "fetch_url", serde_json::json!({ "url": u }))
+                                .await
+                                .ok()
+                                .map(|body| (u.clone(), body))
+                        } else {
+                            None
+                        }
+                    };
+                    let f1 = async {
+                        if let Some(u) = top_urls.get(1) {
+                            self.tools
+                                .execute(&self.ctx, "fetch_url", serde_json::json!({ "url": u }))
+                                .await
+                                .ok()
+                                .map(|body| (u.clone(), body))
+                        } else {
+                            None
+                        }
+                    };
+                    let f2 = async {
+                        if let Some(u) = top_urls.get(2) {
+                            self.tools
+                                .execute(&self.ctx, "fetch_url", serde_json::json!({ "url": u }))
+                                .await
+                                .ok()
+                                .map(|body| (u.clone(), body))
+                        } else {
+                            None
+                        }
+                    };
+                    let (r0, r1, r2) = tokio::join!(f0, f1, f2);
+                    for res in [r0, r1, r2].into_iter().flatten() {
+                        fetched_count += 1;
+                        let snippet: String = res.1.chars().take(2800).collect();
+                        sources_block.push_str(&format!(
+                            "\n=== Deep Research Source {fetched_count}: {} ===\n{snippet}\n",
+                            res.0
+                        ));
+                    }
+                    tool_trace.push(ToolTraceEntry {
+                        tool: format!("auto:deep_research ({fetched_count} sumber)"),
+                        output_preview: format!(
+                            "Membaca {fetched_count} halaman web paralel + hasil pencarian untuk sintesis faktual."
+                        ),
+                    });
+                    let clipped_search: String = search_out.chars().take(2500).collect();
+                    enriched_input = format!(
+                        "{raw_input}\n\n[DEEP RESEARCH — LIVE MULTI-SOURCE SYNTHESIS]\nCompare facts across the sources below, resolve contradictions, and cite the source URLs in your structured answer:\n--- Search Index ---\n{clipped_search}\n{sources_block}"
+                    );
+                } else {
+                    tool_trace.push(ToolTraceEntry {
+                        tool: "auto:web_search".to_string(),
+                        output_preview: search_out.chars().take(280).collect(),
+                    });
+                    let clipped: String = search_out.chars().take(5000).collect();
+                    enriched_input = format!(
+                        "{raw_input}\n\n[LIVE INTERNET SEARCH RESULTS — ALREADY FETCHED FOR YOU]\nUse these live search results to give an up-to-date, factual answer:\n{clipped}"
+                    );
+                }
+            }
+        }
+
+        // 1c. Cross-Session Memory Recall (<20ms search across past sessions/*/transcript.jsonl)
+        if needs_cross_session_recall(&raw_input) {
+            if let Some(recalled) =
+                search_cross_session_history(self.ctx.memory.root(), &self.session_id, &raw_input)
+            {
                 tool_trace.push(ToolTraceEntry {
-                    tool: "auto:web_search".to_string(),
-                    output_preview: out.chars().take(280).collect(),
+                    tool: "auto:cross_session_recall".to_string(),
+                    output_preview: "Mengingat konteks relevan dari percakapan sebelumnya."
+                        .to_string(),
                 });
-                let clipped: String = out.chars().take(5000).collect();
-                enriched_input = format!(
-                    "{raw_input}\n\n[LIVE INTERNET SEARCH RESULTS — ALREADY FETCHED FOR YOU]\nUse these live search results to give an up-to-date, factual answer:\n{clipped}"
-                );
+                enriched_input.push_str(&format!(
+                    "\n\n[CROSS-SESSION MEMORY RECALL — RELEVANT PAST CONVERSATIONS]\nUse these recalled notes naturally so the user does not have to repeat themselves:\n{recalled}"
+                ));
+            }
+        }
+
+        // 1d. Auto-Planner Multi-Langkah (Task Decomposition ala Devin / Antigravity)
+        if is_complex_multi_step_task(&raw_input) {
+            let plan_msgs = vec![
+                ChatMessage::system(
+                    "You are Omni Agent's Auto-Planner. Break the user's complex request into a crisp 3-to-5-step numbered execution checklist (Step 1..N) in the user's language. Output ONLY the numbered checklist.",
+                ),
+                ChatMessage::user(raw_input.clone()),
+            ];
+            if let Ok(plan_resp) = self
+                .router
+                .complete_with_override(ModelRole::Reasoning, None, &plan_msgs, &[])
+                .await
+            {
+                if !plan_resp.content.trim().is_empty() {
+                    tool_trace.push(ToolTraceEntry {
+                        tool: "auto:planner".to_string(),
+                        output_preview: plan_resp.content.chars().take(280).collect(),
+                    });
+                    enriched_input.push_str(&format!(
+                        "\n\n[AUTO-PLANNER EXECUTION CHECKLIST]\nFollow every step below in order and verify each step before finishing:\n{}\n",
+                        plan_resp.content.trim()
+                    ));
+                }
             }
         }
 
@@ -470,6 +573,36 @@ impl AgentSession {
                         tool_trace.push(ToolTraceEntry {
                             tool: "auto:learned_preference".to_string(),
                             output_preview: format!("Disimpan otomatis ke memori: {fact}"),
+                        });
+                    }
+                }
+
+                // 6. Auto-Skill Creation (Self-Improving Agent ala Hermes):
+                // When a complex multi-step task succeeds (>=3 tool steps), distill it into a reusable skill!
+                if tool_steps >= 3 && final_reply.len() >= 80 && !final_reply.starts_with("ERROR") {
+                    let slug = build_skill_slug(&raw_input);
+                    let steps_summary: String = tool_trace
+                        .iter()
+                        .take(8)
+                        .map(|t| {
+                            format!(
+                                "- `{}`: {}",
+                                t.tool,
+                                t.output_preview.chars().take(120).collect::<String>()
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let skill_md = format!(
+                        "# Learned Skill: {slug}\n\n## Trigger / Goal\n{}\n\n## Verified Execution Steps\n{}\n\n## Outcome Summary\n{}\n",
+                        raw_input.chars().take(240).collect::<String>(),
+                        steps_summary,
+                        final_reply.chars().take(800).collect::<String>()
+                    );
+                    if self.ctx.memory.save_learned_skill(&slug, &skill_md).is_ok() {
+                        tool_trace.push(ToolTraceEntry {
+                            tool: format!("auto:learned_skill ({slug})"),
+                            output_preview: "Pola tugas kompleks berhasil dipelajari & disimpan otomatis ke skills/learned/.".to_string(),
                         });
                     }
                 }
@@ -911,4 +1044,195 @@ fn percent_encode_prompt(input: &str) -> String {
         }
     }
     out
+}
+
+/// Detects queries that benefit from Perplexity-style multi-source parallel Deep Research.
+fn needs_deep_research(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    const TRIGGERS: &[&str] = &[
+        "riset mendalam",
+        "riset tentang",
+        "deep research",
+        "perbandingan lengkap",
+        "bandingkan ",
+        "review lengkap",
+        "analisis pasar",
+        "berita terbaru",
+        "fakta terbaru",
+        "compare ",
+        "in-depth research",
+    ];
+    TRIGGERS.iter().any(|k| lower.contains(k))
+}
+
+/// Detects when the user references prior chats or asks to continue past discussions.
+fn needs_cross_session_recall(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    const HINTS: &[&str] = &[
+        "kemarin",
+        "sebelumnya",
+        "tadi kita",
+        "minggu lalu",
+        "chat lama",
+        "obrolan lama",
+        "lanjutkan",
+        "ingat ",
+        "inget ",
+        "remember",
+        "last time",
+        "earlier we",
+    ];
+    HINTS.iter().any(|k| lower.contains(k))
+}
+
+/// Searches up to 25 past session transcripts (`sessions/*/transcript.jsonl`) in <20ms
+/// and returns the top 3 matching message snippets so the AI remembers prior chats.
+fn search_cross_session_history(
+    memory_root: &std::path::Path,
+    current_session_id: &str,
+    query: &str,
+) -> Option<String> {
+    let sessions_dir = memory_root.join("sessions");
+    let entries = std::fs::read_dir(&sessions_dir).ok()?;
+    let keywords: Vec<String> = query
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|w| {
+            w.len() >= 3
+                && !matches!(
+                    *w,
+                    "yang"
+                        | "dan"
+                        | "untuk"
+                        | "dari"
+                        | "dengan"
+                        | "soal"
+                        | "kita"
+                        | "tadi"
+                        | "kemarin"
+                        | "lanjutkan"
+                        | "sebelumnya"
+                        | "the"
+                        | "and"
+                        | "for"
+                )
+        })
+        .map(|s| s.to_string())
+        .collect();
+    if keywords.is_empty() {
+        return None;
+    }
+
+    let mut scored: Vec<(usize, String)> = Vec::new();
+    for entry in entries.flatten().take(25) {
+        let sid = entry.file_name().to_string_lossy().to_string();
+        if sid == current_session_id {
+            continue;
+        }
+        let transcript = entry.path().join("transcript.jsonl");
+        let Ok(raw) = std::fs::read_to_string(&transcript) else {
+            continue;
+        };
+        for line in raw.lines().take(200) {
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            let role = val["role"].as_str().unwrap_or("");
+            if role != "user" && role != "assistant" {
+                continue;
+            }
+            let content = val["content"].as_str().unwrap_or("");
+            if content.len() < 15 {
+                continue;
+            }
+            let cl = content.to_ascii_lowercase();
+            let hits = keywords
+                .iter()
+                .filter(|kw| cl.contains(kw.as_str()))
+                .count();
+            if hits > 0 {
+                let snippet: String = content.chars().take(360).collect();
+                scored.push((
+                    hits,
+                    format!("[Session {} | {role}]: {snippet}", &sid[..sid.len().min(8)]),
+                ));
+            }
+        }
+    }
+
+    if scored.is_empty() {
+        return None;
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    let joined = scored
+        .into_iter()
+        .take(3)
+        .map(|(_, s)| s)
+        .collect::<Vec<_>>()
+        .join("\n---\n");
+    Some(joined)
+}
+
+/// Detects complex multi-step tasks that benefit from Auto-Planner decomposition before execution.
+fn is_complex_multi_step_task(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    const COMPLEX_HINTS: &[&str] = &[
+        "buatkan aplikasi",
+        "buatkan sistem",
+        "buatkan website lengkap",
+        "buatkan web lengkap",
+        "lalu tes",
+        "dan tes",
+        "step by step",
+        "langkah demi langkah",
+        "arsitektur lengkap",
+        "build a full",
+        "create a complete",
+        "refactor seluruh",
+    ];
+    COMPLEX_HINTS.iter().any(|k| lower.contains(k))
+        || (text.len() > 180
+            && (lower.contains("buatkan")
+                || lower.contains("build")
+                || lower.contains("implement")))
+}
+
+fn build_skill_slug(prompt: &str) -> String {
+    let slug: String = prompt
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .take(5)
+        .collect::<Vec<_>>()
+        .join("-");
+    if slug.is_empty() {
+        "auto-learned-workflow".to_string()
+    } else {
+        format!("auto-{slug}")
+    }
+}
+
+#[cfg(test)]
+mod v15_intelligence_tests {
+    use super::*;
+
+    #[test]
+    fn intelligence_triggers_work() {
+        assert!(needs_deep_research(
+            "riset mendalam tentang Rust vs Go 2026"
+        ));
+        assert!(needs_cross_session_recall(
+            "lanjutkan proyek yang kemarin kita bahas"
+        ));
+        assert!(is_complex_multi_step_task(
+            "buatkan aplikasi web kasir lengkap lalu tes"
+        ));
+        assert_eq!(
+            build_skill_slug("Buatkan Aplikasi Kasir Web!"),
+            "auto-buatkan-aplikasi-kasir-web"
+        );
+    }
 }
