@@ -713,9 +713,9 @@ function renderMarkdown(rawText) {
     const prose = parts[i] || "";
     if (prose) {
       let safe = escapeHtml(prose);
-      // Render Markdown images ![alt](https://...) with 1-click Download button
+      // Render Markdown images ![alt](https://... or data:image/png;base64,...) with 1-click Download button
       safe = safe.replace(
-        /!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g,
+        /!\[([^\]]*)\]\(((?:https?:\/\/|data:image\/(?:png|jpeg|webp);base64,)[^\s)]+)\)/g,
         '<div class="gen-img-wrap"><img src="$2" alt="$1" class="gen-img" loading="lazy" /><a href="$2" target="_blank" download="omni-gambar.png" class="copy-btn">💾 Download Gambar</a></div>'
       );
       safe = safe.replace(/^### (.+)$/gm, "<h3>$1</h3>");
@@ -761,7 +761,7 @@ function appendChat(role, text, meta = "", animate = false) {
         });
       });
       if (!el.querySelector(".msg-actions")) {
-        attachAssistantActions(el, text);
+        attachAssistantActions(el, text, meta);
       }
       $("chat-messages").scrollTop = $("chat-messages").scrollHeight;
     };
@@ -1367,9 +1367,10 @@ function bindForms() {
                 appendToolTrace(ev.tool_trace);
               }
               if (streamBubble) {
-                streamMetaEl.textContent = `${ev.provider}/${ev.model}${ev.tool_steps ? ` • ${ev.tool_steps} tool step(s)` : ""}`;
+                const metaLabel = `${ev.provider}/${ev.model}${ev.tool_steps ? ` • ${ev.tool_steps} tool step(s)` : ""}`;
+                streamMetaEl.textContent = metaLabel;
                 streamBodyEl.innerHTML = renderMarkdown(ev.reply || accumulated);
-                attachAssistantActions(streamBubble, ev.reply || accumulated);
+                attachAssistantActions(streamBubble, ev.reply || accumulated, `${ev.provider}/${ev.model}`);
               } else {
                 appendChat(
                   "assistant",
@@ -1677,7 +1678,24 @@ function retryWithAnotherModel() {
   $("chat-form").requestSubmit();
 }
 
-function attachAssistantActions(el, text) {
+function sendModelFeedback(spec, rating, btn) {
+  if (!spec) return;
+  fetch("/api/feedback", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ spec, rating })
+  }).catch(() => {});
+  if (rating > 0) {
+    btn.textContent = "👍 Disukai!";
+    btn.disabled = true;
+  } else {
+    btn.textContent = "👎 Dicatat";
+    btn.disabled = true;
+    retryWithAnotherModel();
+  }
+}
+
+function attachAssistantActions(el, text, modelSpec = "") {
   if (el.querySelector(".msg-actions")) return;
   const actions = document.createElement("div");
   actions.className = "msg-actions";
@@ -1708,6 +1726,11 @@ function attachAssistantActions(el, text) {
   const previewHtml = extractPreviewHtml(text);
   if (previewHtml) {
     addBtn("▶ Preview Langsung", () => openLivePreview(previewHtml));
+  }
+
+  if (modelSpec) {
+    addBtn("👍", (b) => sendModelFeedback(modelSpec, 1, b));
+    addBtn("👎", (b) => sendModelFeedback(modelSpec, -1, b));
   }
 
   if (lastUserPrompt) {

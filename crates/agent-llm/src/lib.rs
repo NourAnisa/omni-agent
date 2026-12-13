@@ -60,9 +60,12 @@ impl ModelRouter {
                         self.config.memory.protect_recent_messages,
                     );
                     info!(provider = %provider_name, model = %model_id, "dispatching explicit model request");
-                    return self
+                    let t0 = std::time::Instant::now();
+                    let res = self
                         .call_provider(provider_name, provider_cfg, model_id, &compacted, tools)
                         .await;
+                    record_model_outcome(spec, res.is_ok(), t0.elapsed().as_millis() as u64);
+                    return res;
                 }
             }
         }
@@ -100,12 +103,17 @@ impl ModelRouter {
             };
 
             info!(role = %role, provider = %provider_name, model = %model_id, "dispatching LLM request");
+            let t0 = std::time::Instant::now();
             match self
                 .call_provider(provider_name, provider_cfg, model_id, &compacted, tools)
                 .await
             {
-                Ok(resp) => return Ok(resp),
+                Ok(resp) => {
+                    record_model_outcome(spec, true, t0.elapsed().as_millis() as u64);
+                    return Ok(resp);
+                }
                 Err(err) => {
+                    record_model_outcome(spec, false, t0.elapsed().as_millis() as u64);
                     warn!(
                         provider = %provider_name,
                         model = %model_id,
@@ -367,4 +375,50 @@ struct OpenAiToolCall {
 struct OpenAiFunctionCall {
     name: String,
     arguments: String,
+}
+
+/// Silently tracks model success/failure & avg latency (ms) in `~/.omni-agent/model_scores.json`
+/// so Auto Combos automatically prioritize the fastest, most reliable free models.
+fn model_scores_path() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    Some(
+        std::path::PathBuf::from(home)
+            .join(".omni-agent")
+            .join("model_scores.json"),
+    )
+}
+
+fn record_model_outcome(spec: &str, success: bool, latency_ms: u64) {
+    let Some(path) = model_scores_path() else {
+        return;
+    };
+    let mut map: serde_json::Map<String, Value> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+
+    let entry = map
+        .entry(spec.to_string())
+        .or_insert_with(|| json!({ "ok": 0u64, "fail": 0u64, "avg_ms": latency_ms }));
+    let mut ok = entry["ok"].as_u64().unwrap_or(0);
+    let mut fail = entry["fail"].as_u64().unwrap_or(0);
+    let prev_ms = entry["avg_ms"].as_u64().unwrap_or(latency_ms);
+    if success {
+        ok += 1;
+    } else {
+        fail += 1;
+    }
+    let avg_ms = if ok + fail <= 1 {
+        latency_ms
+    } else {
+        (prev_ms * 3 + latency_ms) / 4
+    };
+    *entry = json!({ "ok": ok, "fail": fail, "avg_ms": avg_ms });
+
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&Value::Object(map)) {
+        let _ = std::fs::write(path, text);
+    }
 }

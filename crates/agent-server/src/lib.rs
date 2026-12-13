@@ -401,7 +401,27 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
         }
     }
 
-    // Automatically build Smart Combos from live/online models
+    // Load Smart Model Self-Scoring stats (~/.omni-agent/model_scores.json) so fastest, most reliable models rank #1!
+    let scores_map: serde_json::Map<String, serde_json::Value> = dirs::home_dir()
+        .map(|h| h.join(".omni-agent").join("model_scores.json"))
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+
+    let score_for = |spec: &str| -> i64 {
+        if let Some(entry) = scores_map.get(spec) {
+            let ok = entry["ok"].as_i64().unwrap_or(0);
+            let fail = entry["fail"].as_i64().unwrap_or(0);
+            let avg_ms = entry["avg_ms"].as_i64().unwrap_or(2000);
+            let total = (ok + fail).max(1);
+            let rate = (ok * 100) / total;
+            rate * 10 - (fail * 40) - (avg_ms / 150)
+        } else {
+            500 // neutral baseline for untested models
+        }
+    };
+
+    // Automatically build Smart Combos from live/online models ranked by self-scoring reliability & speed
     let pick_combo = |keywords: &[&str]| -> Vec<String> {
         let mut matched: Vec<String> = online_specs
             .iter()
@@ -409,12 +429,13 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
                 let lower = s.to_ascii_lowercase();
                 keywords.iter().any(|kw| lower.contains(kw))
             })
-            .take(5)
             .cloned()
             .collect();
         if matched.is_empty() {
-            matched = online_specs.iter().take(4).cloned().collect();
+            matched = online_specs.clone();
         }
+        matched.sort_by(|a, b| score_for(b).cmp(&score_for(a)));
+        matched.truncate(5);
         matched
     };
 
@@ -1409,6 +1430,52 @@ async fn backup_restore_handler(
     })))
 }
 
+#[derive(Debug, Deserialize)]
+struct FeedbackRequest {
+    spec: String,
+    rating: i8, // +1 for 👍, -1 for 👎
+}
+
+async fn feedback_handler(Json(req): Json<FeedbackRequest>) -> Json<serde_json::Value> {
+    let Some(home) = dirs::home_dir() else {
+        return Json(serde_json::json!({ "saved": false }));
+    };
+    let path = home.join(".omni-agent").join("model_scores.json");
+    let mut map: serde_json::Map<String, serde_json::Value> = fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+
+    let clean_spec = req
+        .spec
+        .split('•')
+        .next()
+        .unwrap_or(&req.spec)
+        .trim()
+        .to_string();
+    if !clean_spec.is_empty() {
+        let entry = map
+            .entry(clean_spec.clone())
+            .or_insert_with(|| serde_json::json!({ "ok": 0u64, "fail": 0u64, "avg_ms": 1500u64 }));
+        let mut ok = entry["ok"].as_u64().unwrap_or(0);
+        let mut fail = entry["fail"].as_u64().unwrap_or(0);
+        let avg_ms = entry["avg_ms"].as_u64().unwrap_or(1500);
+        if req.rating > 0 {
+            ok += 2;
+        } else {
+            fail += 2;
+        }
+        *entry = serde_json::json!({ "ok": ok, "fail": fail, "avg_ms": avg_ms });
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(txt) = serde_json::to_string_pretty(&serde_json::Value::Object(map)) {
+            let _ = fs::write(path, txt);
+        }
+    }
+    Json(serde_json::json!({ "saved": true, "spec": clean_spec, "rating": req.rating }))
+}
+
 async fn lan_info_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     let port = state.config.lock().await.daemon.port;
     let ip = std::net::UdpSocket::bind("0.0.0.0:0")
@@ -1671,6 +1738,7 @@ pub async fn build_router(
         .route("/api/screenshot", post(screenshot_handler))
         .route("/api/backup", get(backup_export_handler))
         .route("/api/restore", post(backup_restore_handler))
+        .route("/api/feedback", post(feedback_handler))
         .route("/api/lan-info", get(lan_info_handler))
         .route("/api/update-check", get(update_check_handler))
         .route("/api/update-install", post(update_install_handler))

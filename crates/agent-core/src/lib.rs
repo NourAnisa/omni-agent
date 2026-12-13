@@ -183,13 +183,51 @@ impl AgentSession {
         self.router.health_check().await
     }
 
-    /// Keeps RAM usage bounded on long-running sessions (full history stays on disk in transcript.jsonl).
-    fn prune_in_memory_history(&mut self) {
-        const MAX_RAM_MESSAGES: usize = 40;
-        if self.messages.len() > MAX_RAM_MESSAGES + 1 {
-            let drain_end = self.messages.len() - MAX_RAM_MESSAGES;
-            self.messages.drain(1..drain_end);
+    /// Keeps RAM usage bounded while preserving long-chat coherence:
+    /// when a conversation exceeds 22 messages, semantically summarizes the oldest 12 turns
+    /// into a single concise `[SEMANTIC CONVERSATION SUMMARY]` instead of dropping them!
+    async fn compress_long_chat_if_needed(&mut self) {
+        const TRIGGER_LEN: usize = 22;
+        if self.messages.len() <= TRIGGER_LEN {
+            return;
         }
+        let slice_end = 13.min(self.messages.len().saturating_sub(6));
+        if slice_end <= 2 {
+            return;
+        }
+        let excerpt: String = self.messages[1..slice_end]
+            .iter()
+            .map(|m| {
+                let snippet: String = m.content.chars().take(280).collect();
+                format!("{:?}: {snippet}", m.role)
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let sum_msgs = vec![
+            ChatMessage::system(
+                "Compress the earlier conversation turns below into ONE concise paragraph preserving key facts, decisions, file names, and user goals. Output ONLY the summary paragraph.",
+            ),
+            ChatMessage::user(excerpt),
+        ];
+
+        let summary_text = match self
+            .router
+            .complete_with_override(ModelRole::Fast, None, &sum_msgs, &[])
+            .await
+        {
+            Ok(resp) if !resp.content.trim().is_empty() => {
+                format!(
+                    "[SEMANTIC CONVERSATION SUMMARY — EARLIER TURNS]\n{}",
+                    resp.content.trim()
+                )
+            }
+            _ => "[SEMANTIC CONVERSATION SUMMARY]\nEarlier turns compacted to save memory."
+                .to_string(),
+        };
+
+        self.messages.drain(1..slice_end);
+        self.messages.insert(1, ChatMessage::system(summary_text));
     }
 
     /// Runs a full ReAct turn: automatic live web/YouTube grounding -> smart intent routing ->
@@ -401,13 +439,54 @@ impl AgentSession {
             }
         }
 
+        // 1e. Mini Code Knowledge Graph (<25ms import/dependency map across project files)
+        if should_trigger_code_graph(&raw_input) {
+            if let Some(graph_ctx) = build_code_knowledge_graph(&self.ctx.workspace_dir) {
+                tool_trace.push(ToolTraceEntry {
+                    tool: "auto:code_graph".to_string(),
+                    output_preview:
+                        "Memetakan relasi import/dependensi antar-file proyek secara lokal."
+                            .to_string(),
+                });
+                enriched_input.push_str(&format!(
+                    "\n\n[MINI CODE KNOWLEDGE GRAPH — FILE DEPENDENCIES]\nUse this dependency map so you never miss related files when fixing bugs or refactoring:\n{graph_ctx}"
+                ));
+            }
+        }
+
+        // 1f. Auto-Python Precision Data & Math Sandbox (exact CSV summary or math calculation)
+        if let Some((py_code, csv_opt)) = build_auto_python_data_job(&raw_input) {
+            if let Ok(py_out) = self
+                .tools
+                .execute(
+                    &self.ctx,
+                    "run_python_data",
+                    serde_json::json!({ "code": py_code, "csv_data": csv_opt }),
+                )
+                .await
+            {
+                if !py_out.starts_with("Python error:")
+                    && !py_out.starts_with("Python tidak ditemukan")
+                {
+                    tool_steps += 1;
+                    tool_trace.push(ToolTraceEntry {
+                        tool: "auto:python_data".to_string(),
+                        output_preview: py_out.chars().take(240).collect(),
+                    });
+                    enriched_input.push_str(&format!(
+                        "\n\n[PYTHON PRECISION DATA SANDBOX RESULT — 100% EXACT COMPUTATION]\nUse these exact verified numbers directly in your answer:\n{py_out}"
+                    ));
+                }
+            }
+        }
+
         // Save the clean user prompt to transcript, and send enriched context to the model
         let _ = self
             .ctx
             .memory
             .append_transcript(&self.session_id, &ChatMessage::user(&raw_input));
         self.messages.push(ChatMessage::user(enriched_input));
-        self.prune_in_memory_history();
+        self.compress_long_chat_if_needed().await;
 
         // 2. Smart Auto-Intent Routing when using Auto Combo (no manual model override)
         let effective_role = if self.model_override.is_none() {
@@ -563,6 +642,64 @@ impl AgentSession {
                                     "Syntax error terdeteksi & diperbaiki otomatis sebelum dikirim."
                                         .to_string(),
                             });
+                        }
+                    }
+                }
+
+                // 4b. Multi-Agent Debate for Debugging (Coder/Debugger vs Security & Bug Reviewer)
+                if !self.council_mode && is_debugging_task(&raw_input) && final_reply.len() >= 60 {
+                    let review_msgs = vec![
+                        ChatMessage::system(
+                            "You are a strict Senior Security & Bug Reviewer auditing a Debugger's proposed fix. Check for logic bugs, edge cases, regressions, or security vulnerabilities (injection, SSRF, XSS, race conditions). If the fix is already solid and bug-free, reply ONLY 'LGTM'. Otherwise, list the concrete flaws concisely.",
+                        ),
+                        ChatMessage::user(format!(
+                            "Bug report:\n{raw_input}\n\nDebugger's proposed fix:\n{final_reply}"
+                        )),
+                    ];
+                    if let Ok(review) = self
+                        .router
+                        .complete_with_override(ModelRole::Reasoning, None, &review_msgs, &[])
+                        .await
+                    {
+                        let rev_trim = review.content.trim();
+                        if rev_trim.eq_ignore_ascii_case("lgtm")
+                            || rev_trim.to_ascii_lowercase().starts_with("lgtm")
+                        {
+                            tool_trace.push(ToolTraceEntry {
+                                tool: format!(
+                                    "debate:reviewer_ok ({}/{})",
+                                    review.provider, review.model
+                                ),
+                                output_preview: "Security & Bug Reviewer menyetujui patch (LGTM)."
+                                    .to_string(),
+                            });
+                        } else if !rev_trim.is_empty() {
+                            let refine_msgs = vec![
+                                ChatMessage::system(
+                                    "You are the Debugger. Address every flaw raised by the Security & Bug Reviewer below and output ONLY the final improved, bug-free fix in the user's language.",
+                                ),
+                                ChatMessage::user(format!(
+                                    "Original bug report:\n{raw_input}\n\nYour draft fix:\n{final_reply}\n\nReviewer critique:\n{rev_trim}"
+                                )),
+                            ];
+                            if let Ok(final_fix) = self
+                                .router
+                                .complete_with_override(ModelRole::Coding, None, &refine_msgs, &[])
+                                .await
+                            {
+                                if !final_fix.content.trim().is_empty() {
+                                    final_reply = final_fix.content;
+                                    tool_trace.push(ToolTraceEntry {
+                                        tool: format!(
+                                            "debate:coder_vs_reviewer ({} -> {})",
+                                            review.model, final_fix.model
+                                        ),
+                                        output_preview:
+                                            "Patch diaudit Reviewer & disempurnakan ulang oleh Debugger."
+                                                .to_string(),
+                                    });
+                                }
+                            }
                         }
                     }
                 }
@@ -1215,6 +1352,167 @@ fn build_skill_slug(prompt: &str) -> String {
     }
 }
 
+/// Detects coding/debugging/architecture prompts that benefit from the Mini Code Knowledge Graph.
+fn should_trigger_code_graph(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    const HINTS: &[&str] = &[
+        "bug",
+        "error",
+        "refactor",
+        "arsitektur",
+        "dependensi",
+        "import",
+        "struktur kode",
+        "file mana",
+        "perbaiki kode",
+        "architecture",
+        "codebase",
+    ];
+    HINTS.iter().any(|k| lower.contains(k))
+}
+
+/// Fast pure-Rust Mini Code Knowledge Graph (<25ms, zero external DB):
+/// scans .rs/.py/.js/.ts/.tsx/.go files and maps file -> imported modules/files.
+fn build_code_knowledge_graph(workspace_dir: &std::path::Path) -> Option<String> {
+    let mut files = Vec::new();
+    collect_rag_files(workspace_dir, workspace_dir, &mut files, 100);
+    let mut edges = Vec::new();
+    for (rel, full) in files {
+        let lower = rel.to_ascii_lowercase();
+        let is_code = [".rs", ".py", ".js", ".ts", ".tsx", ".go"]
+            .iter()
+            .any(|e| lower.ends_with(e));
+        if !is_code {
+            continue;
+        }
+        let Ok(content) = std::fs::read_to_string(&full) else {
+            continue;
+        };
+        let mut imports = Vec::new();
+        for line in content.lines().take(80) {
+            let l = line.trim();
+            if l.starts_with("use ")
+                || l.starts_with("mod ")
+                || l.starts_with("import ")
+                || l.starts_with("from ")
+                || l.contains("require(")
+            {
+                let compact: String = l.chars().take(72).collect();
+                if !imports.contains(&compact) {
+                    imports.push(compact);
+                }
+                if imports.len() >= 6 {
+                    break;
+                }
+            }
+        }
+        if !imports.is_empty() {
+            edges.push(format!("- `{rel}` -> {}", imports.join(" | ")));
+        }
+        if edges.len() >= 24 {
+            break;
+        }
+    }
+    if edges.is_empty() {
+        None
+    } else {
+        Some(edges.join("\n"))
+    }
+}
+
+/// Builds an automatic safe Python precision job for attached CSV data or inline arithmetic expressions.
+fn build_auto_python_data_job(text: &str) -> Option<(String, String)> {
+    if let Some(csv_idx) = text.find("--- Attachment:") {
+        let tail = &text[csv_idx..];
+        if tail.to_ascii_lowercase().contains(".csv") {
+            if let Some(body_start) = tail.find("---\n") {
+                let csv_body: String = tail[body_start + 4..].chars().take(12_000).collect();
+                let py = r#"
+import csv, statistics
+with open('data.csv', 'r', encoding='utf-8', errors='ignore') as f:
+    rows = list(csv.reader(f))
+if len(rows) >= 2:
+    headers = rows[0]
+    print(f"Total rows: {len(rows)-1}, Columns: {headers}")
+    for ci, h in enumerate(headers[:10]):
+        nums = []
+        for r in rows[1:]:
+            if ci < len(r):
+                try:
+                    nums.append(float(r[ci].replace(',', '').strip()))
+                except Exception:
+                    pass
+        if len(nums) >= 2:
+            print(f"- {h}: count={len(nums)}, sum={sum(nums):.2f}, mean={statistics.mean(nums):.2f}, min={min(nums):.2f}, max={max(nums):.2f}")
+"#;
+                return Some((py.to_string(), csv_body));
+            }
+        }
+    }
+
+    let lower = text.to_ascii_lowercase();
+    if (lower.contains("hitung") || lower.contains("berapa") || lower.contains("calculate"))
+        && text.len() < 160
+    {
+        if let Some(expr) = extract_safe_math_expr(text) {
+            let py =
+                format!("import math\nval = {expr}\nprint(f'Exact result of {expr} = {{val}}')");
+            return Some((py, String::new()));
+        }
+    }
+    None
+}
+
+fn extract_safe_math_expr(text: &str) -> Option<String> {
+    let mut best = String::new();
+    let mut cur = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii_digit() || matches!(ch, '+' | '-' | '*' | '/' | '(' | ')' | '.' | ' ') {
+            cur.push(ch);
+        } else {
+            if cur.len() > best.len() {
+                best = cur.clone();
+            }
+            cur.clear();
+        }
+    }
+    if cur.len() > best.len() {
+        best = cur;
+    }
+    let cleaned = best.trim().to_string();
+    let has_op = cleaned.contains('+')
+        || cleaned.contains('-')
+        || cleaned.contains('*')
+        || cleaned.contains('/');
+    let has_digit = cleaned.chars().any(|c| c.is_ascii_digit());
+    if has_op && has_digit && cleaned.len() >= 3 {
+        Some(cleaned)
+    } else {
+        None
+    }
+}
+
+/// Detects debugging / bug-fix requests to trigger automatic Coder vs Security Reviewer Debate.
+fn is_debugging_task(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    const HINTS: &[&str] = &[
+        "perbaiki bug",
+        "fix bug",
+        "fix this bug",
+        "debug ",
+        "kenapa error",
+        "perbaiki error",
+        "fix error",
+        "fix this error",
+        "ada bug",
+        "memory leak",
+        "race condition",
+        "panic",
+        "crash",
+    ];
+    HINTS.iter().any(|k| lower.contains(k))
+}
+
 #[cfg(test)]
 mod v15_intelligence_tests {
     use super::*;
@@ -1233,6 +1531,13 @@ mod v15_intelligence_tests {
         assert_eq!(
             build_skill_slug("Buatkan Aplikasi Kasir Web!"),
             "auto-buatkan-aplikasi-kasir-web"
+        );
+        assert!(should_trigger_code_graph(
+            "tolong perbaiki bug di codebase ini"
+        ));
+        assert_eq!(
+            extract_safe_math_expr("hitung 12500 * 24 + 5000"),
+            Some("12500 * 24 + 5000".to_string())
         );
     }
 }

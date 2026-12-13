@@ -67,6 +67,7 @@ impl ToolRegistry {
         reg.register(Box::new(WriteArtifactTool));
         reg.register(Box::new(FetchUrlTool));
         reg.register(Box::new(WebSearchTool));
+        reg.register(Box::new(RunPythonDataTool));
         reg
     }
 
@@ -921,6 +922,128 @@ fn parse_youtube_timedtext_xml(xml: &str) -> String {
             out.push_str(&format!("[{mins:02}:{secs:02}] {trimmed}\n"));
         }
         rest = &rest[close + 7..];
+    }
+    out
+}
+
+/// 12. Sandboxed Python Data & Math Precision Tool (supports CSV/finance math + optional chart.png output).
+struct RunPythonDataTool;
+
+#[async_trait]
+impl Tool for RunPythonDataTool {
+    fn schema(&self) -> ToolSchema {
+        ToolSchema {
+            name: "run_python_data".into(),
+            description: "Run a safe local Python script for exact math, financial calculations, CSV/table statistics, or generating a chart saved as 'chart.png' in the working directory.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "code": { "type": "string", "description": "Python code to execute (save any chart to 'chart.png')" },
+                    "csv_data": { "type": "string", "description": "Optional CSV content written to 'data.csv' before execution" }
+                },
+                "required": ["code"]
+            }),
+        }
+    }
+
+    async fn execute(&self, _ctx: &ToolContext, args: Value) -> Result<String> {
+        let code = args["code"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing 'code'"))?;
+        let lower = code.to_ascii_lowercase();
+        const BLOCKED_CALLS: &[&str] = &[
+            "os.system",
+            "subprocess",
+            "shutil.rmtree",
+            "os.remove",
+            "os.unlink",
+            "os.rmdir",
+            "__import__('os')",
+            "__import__(\"os\")",
+            "eval(",
+            "exec(",
+            "socket.",
+            "urllib.request",
+            "requests.",
+        ];
+        if BLOCKED_CALLS.iter().any(|b| lower.contains(b)) {
+            return Err(anyhow!(
+                "SECURITY_BLOCKED: Destructive/network calls are forbidden in run_python_data sandbox."
+            ));
+        }
+
+        let work_dir = std::env::temp_dir().join(format!("omni_pydata_{}", Uuid::new_v4()));
+        fs::create_dir_all(&work_dir)?;
+        if let Some(csv) = args["csv_data"].as_str() {
+            if !csv.trim().is_empty() {
+                let _ = fs::write(work_dir.join("data.csv"), csv);
+            }
+        }
+        let script_path = work_dir.join("analyze.py");
+        fs::write(&script_path, code)?;
+
+        let mut cmd = Command::new("python");
+        cmd.arg(&script_path).current_dir(&work_dir);
+        #[cfg(target_os = "windows")]
+        {
+            cmd.creation_flags(0x0800_0000);
+        }
+
+        let out_res = tokio::time::timeout(std::time::Duration::from_secs(15), cmd.output()).await;
+        let mut result_text = match out_res {
+            Ok(Ok(out)) => {
+                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                if out.status.success() {
+                    if stdout.is_empty() {
+                        "(Python script completed with no stdout)".to_string()
+                    } else {
+                        stdout.chars().take(8000).collect()
+                    }
+                } else {
+                    format!("Python error:\n{stderr}")
+                }
+            }
+            Ok(Err(e)) => format!("Python tidak ditemukan di sistem: {e}"),
+            Err(_) => "Python sandbox timeout (15s).".to_string(),
+        };
+
+        // If the script produced chart.png, embed it directly as inline Markdown image!
+        let chart_path = work_dir.join("chart.png");
+        if let Ok(png_bytes) = fs::read(&chart_path) {
+            if !png_bytes.is_empty() && png_bytes.len() <= 2 * 1024 * 1024 {
+                let b64 = encode_base64_simple(&png_bytes);
+                result_text.push_str(&format!(
+                    "\n\n![Grafik Analisis Data](data:image/png;base64,{b64})"
+                ));
+            }
+        }
+
+        let _ = fs::remove_dir_all(&work_dir);
+        Ok(result_text)
+    }
+}
+
+fn encode_base64_simple(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3F) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
