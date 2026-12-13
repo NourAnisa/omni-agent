@@ -24,6 +24,7 @@ agent-scheduler = { path = "../agent-scheduler" }
 anyhow.workspace = true
 axum.workspace = true
 base64 = "0.22"
+chrono.workspace = true
 clap.workspace = true
 dirs.workspace = true
 flate2 = "1"

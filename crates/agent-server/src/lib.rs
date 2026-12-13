@@ -1,4 +1,5 @@
 mod extras;
+mod gdrive;
 
 use agent_core::swarm::SwarmOrchestrator;
 use agent_core::AgentSession;
@@ -1365,29 +1366,7 @@ async fn backup_export_handler(State(state): State<Arc<AppState>>) -> Json<serde
             .unwrap_or_else(|| PathBuf::from("."))
             .join(".omni-agent")
     });
-    let read_opt = |p: PathBuf| fs::read_to_string(p).unwrap_or_default();
-    let mut skills = serde_json::Map::new();
-    let learned = root.join("skills").join("learned");
-    if let Ok(entries) = fs::read_dir(&learned) {
-        for e in entries.flatten() {
-            if e.path().extension().and_then(|s| s.to_str()) == Some("md") {
-                if let Ok(txt) = fs::read_to_string(e.path()) {
-                    skills.insert(
-                        e.file_name().to_string_lossy().to_string(),
-                        serde_json::Value::String(txt),
-                    );
-                }
-            }
-        }
-    }
-    Json(serde_json::json!({
-        "version": env!("CARGO_PKG_VERSION"),
-        "soul_md": read_opt(root.join("SOUL.md")),
-        "user_md": read_opt(root.join("USER.md")),
-        "memory_md": read_opt(root.join("MEMORY.md")),
-        "config_toml": read_opt(state.config_path.clone()),
-        "skills": skills
-    }))
+    Json(gdrive::build_full_backup_json(&root, &state.config_path))
 }
 
 async fn backup_restore_handler(
@@ -1399,40 +1378,55 @@ async fn backup_restore_handler(
             .unwrap_or_else(|| PathBuf::from("."))
             .join(".omni-agent")
     });
-    fs::create_dir_all(root.join("skills").join("learned"))
+    let (restored_files, restored_sessions) = gdrive::restore_full_backup_json(&root, &data)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    let mut restored = 0usize;
-    for (key, fname) in [
-        ("soul_md", "SOUL.md"),
-        ("user_md", "USER.md"),
-        ("memory_md", "MEMORY.md"),
-    ] {
-        if let Some(txt) = data.get(key).and_then(|v| v.as_str()) {
-            if !txt.is_empty() {
-                fs::write(root.join(fname), txt)
-                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-                restored += 1;
-            }
-        }
-    }
-    if let Some(skills) = data.get("skills").and_then(|v| v.as_object()) {
-        for (fname, val) in skills {
-            if let Some(txt) = val.as_str() {
-                let safe_name = Path::new(fname)
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("restored.md");
-                fs::write(root.join("skills").join("learned").join(safe_name), txt)
-                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-                restored += 1;
-            }
-        }
-    }
     Ok(Json(serde_json::json!({
         "restored": true,
-        "files_count": restored
+        "files_count": restored_files,
+        "sessions_count": restored_sessions
     })))
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct GDriveAccountReq {
+    #[serde(default)]
+    account_id: Option<String>,
+}
+
+async fn gdrive_status_handler() -> Json<serde_json::Value> {
+    Json(serde_json::to_value(gdrive::get_status()).unwrap_or_default())
+}
+
+async fn gdrive_sync_handler(
+    State(state): State<Arc<AppState>>,
+    payload: Option<Json<GDriveAccountReq>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let root = state.memory_root.clone().unwrap_or_else(|| {
+        dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".omni-agent")
+    });
+    let account_id = payload.and_then(|p| p.0.account_id);
+    let res = gdrive::sync_to_gdrive(&root, &state.config_path, account_id.as_deref())
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    Ok(Json(res))
+}
+
+async fn gdrive_restore_handler(
+    State(state): State<Arc<AppState>>,
+    payload: Option<Json<GDriveAccountReq>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let root = state.memory_root.clone().unwrap_or_else(|| {
+        dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".omni-agent")
+    });
+    let account_id = payload.and_then(|p| p.0.account_id);
+    let res = gdrive::restore_from_gdrive(&root, account_id.as_deref())
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    Ok(Json(res))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1743,6 +1737,9 @@ pub async fn build_router(
         .route("/api/screenshot", post(screenshot_handler))
         .route("/api/backup", get(backup_export_handler))
         .route("/api/restore", post(backup_restore_handler))
+        .route("/api/gdrive/status", get(gdrive_status_handler))
+        .route("/api/gdrive/sync", post(gdrive_sync_handler))
+        .route("/api/gdrive/restore", post(gdrive_restore_handler))
         .route("/api/feedback", post(feedback_handler))
         .route("/api/lan-info", get(lan_info_handler))
         .route("/api/update-check", get(update_check_handler))

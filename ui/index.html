@@ -342,12 +342,29 @@
               <p class="muted">Atur kepribadian AI (<code>SOUL.md</code>), profil kamu (<code>USER.md</code>), dan catatan jangka panjang (<code>MEMORY.md</code>).</p>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button id="btn-backup-export" class="btn-secondary">💾 Export Backup</button>
-              <button id="btn-backup-restore" class="btn-secondary">📂 Restore Backup</button>
+              <button id="btn-backup-export" class="btn-secondary">Export Backup</button>
+              <button id="btn-backup-restore" class="btn-secondary">Restore Backup</button>
               <input type="file" id="backup-restore-input" accept=".json" hidden />
-              <button id="btn-dream" class="btn-secondary">✨ Rangkum Ingatan (Dream)</button>
+              <button id="btn-dream" class="btn-secondary">Rangkum Ingatan</button>
             </div>
           </div>
+
+          <div class="card" style="margin-bottom:16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
+            <div style="min-width:220px;">
+              <h3 style="margin-bottom:4px;">Sinkronisasi Google Drive (gdrive-rust)</h3>
+              <p id="gdrive-status-text" class="muted" style="margin:0;">Memeriksa koneksi gdrive-rust...</p>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <select id="gdrive-account-select" class="pill-select" title="Pilih Akun Google Drive" style="min-width:200px;"></select>
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted);cursor:pointer;">
+                <input type="checkbox" id="gdrive-auto-sync" />
+                <span>Auto-Sync</span>
+              </label>
+              <button id="btn-gdrive-sync" class="btn-primary" type="button">Sync ke Drive</button>
+              <button id="btn-gdrive-restore" class="btn-secondary" type="button">Pulihkan dari Drive</button>
+            </div>
+          </div>
+
           <div id="memory-grid" class="memory-grid">Memuat...</div>
         </div>
       </section>

@@ -127,7 +127,10 @@ function switchView(viewName, titleText) {
     loadEndpoints();
     loadModels();
   }
-  if (viewName === "memory") loadMemory();
+  if (viewName === "memory") {
+    loadMemory();
+    loadGDriveStatus();
+  }
   if (viewName === "automations") {
     loadJobs();
     loadNodes();
@@ -310,6 +313,16 @@ function bindActions() {
     if (handsFreeVoice) toggleVoiceInput();
   });
   $("btn-backup-export")?.addEventListener("click", exportBrainBackup);
+  $("btn-gdrive-sync")?.addEventListener("click", () => syncToGDrive(false));
+  $("btn-gdrive-restore")?.addEventListener("click", restoreFromGDrive);
+  const autoSyncCb = $("gdrive-auto-sync");
+  if (autoSyncCb) {
+    autoSyncCb.checked = localStorage.getItem("omni_gdrive_autosync") === "1";
+    autoSyncCb.addEventListener("change", () => {
+      localStorage.setItem("omni_gdrive_autosync", autoSyncCb.checked ? "1" : "0");
+    });
+  }
+  loadGDriveStatus();
   $("btn-backup-restore")?.addEventListener("click", () => $("backup-restore-input")?.click());
   $("backup-restore-input")?.addEventListener("change", restoreBrainBackup);
   $("btn-preview-close")?.addEventListener("click", () => $("preview-modal")?.classList.add("hidden"));
@@ -1425,6 +1438,9 @@ function bindForms() {
               }
               loadSessions();
               loadArtifacts();
+              if (localStorage.getItem("omni_gdrive_autosync") === "1") {
+                syncToGDrive(true);
+              }
             } else if (currentEvent === "error") {
               setBusy(false);
               appendChat("system", friendlyError(ev.message || "Terjadi kesalahan."));
@@ -1898,12 +1914,90 @@ async function restoreBrainBackup(e) {
     });
     if (!res.ok) throw new Error(await res.text());
     const d = await res.json();
-    alert(`Restore berhasil! ${d.files_count} file memori & skill dipulihkan.`);
+    alert(`Restore berhasil! ${d.files_count} file memori & ${d.sessions_count || 0} riwayat chat dipulihkan.`);
     loadMemory();
+    loadSessions();
     loadSkills();
   } catch (err) {
     alert(`Gagal restore backup: ${err.message}`);
   } finally {
     e.target.value = "";
+  }
+}
+
+async function loadGDriveStatus() {
+  const stEl = $("gdrive-status-text");
+  const sel = $("gdrive-account-select");
+  if (!stEl || !sel) return;
+  try {
+    const res = await fetch("/api/gdrive/status");
+    const d = await res.json();
+    stEl.textContent = d.message || (d.connected ? "Terhubung ke Google Drive." : "Belum terhubung.");
+    sel.innerHTML = "";
+    const accounts = d.accounts || [];
+    if (!accounts.length) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "Belum ada akun gdrive-rust";
+      sel.appendChild(opt);
+    } else {
+      const savedAcc = localStorage.getItem("omni_gdrive_account") || d.active_account_id || "";
+      for (const acc of accounts) {
+        const opt = document.createElement("option");
+        opt.value = acc.id;
+        opt.textContent = acc.email;
+        if (acc.id === savedAcc) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      sel.onchange = () => localStorage.setItem("omni_gdrive_account", sel.value);
+    }
+  } catch (err) {
+    stEl.textContent = `Gagal cek Google Drive: ${err.message}`;
+  }
+}
+
+async function syncToGDrive(silent = false) {
+  const stEl = $("gdrive-status-text");
+  const sel = $("gdrive-account-select");
+  const accountId = sel?.value || localStorage.getItem("omni_gdrive_account") || null;
+  if (!silent && stEl) stEl.textContent = "Menyinkronkan riwayat chat & memori ke Google Drive...";
+  try {
+    const res = await fetch("/api/gdrive/sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ account_id: accountId })
+    });
+    if (!res.ok) throw new Error(await res.text());
+    const d = await res.json();
+    const kb = Math.max(1, Math.round((d.bytes || 0) / 1024));
+    if (stEl) {
+      stEl.textContent = `Tersinkron ke ${d.email} (${d.folder}/${d.file} — ${d.sessions_count} chat, ${kb} KB)`;
+    }
+  } catch (err) {
+    if (!silent && stEl) stEl.textContent = `Gagal sync Google Drive: ${err.message}`;
+  }
+}
+
+async function restoreFromGDrive() {
+  const stEl = $("gdrive-status-text");
+  const sel = $("gdrive-account-select");
+  const accountId = sel?.value || localStorage.getItem("omni_gdrive_account") || null;
+  if (!confirm("Pulihkan riwayat chat & memori dari Google Drive ke PC ini?")) return;
+  if (stEl) stEl.textContent = "Mengunduh backup dari Google Drive...";
+  try {
+    const res = await fetch("/api/gdrive/restore", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ account_id: accountId })
+    });
+    if (!res.ok) throw new Error(await res.text());
+    const d = await res.json();
+    if (stEl) {
+      stEl.textContent = `Berhasil dipulihkan dari ${d.email} (${d.sessions_count} riwayat chat, ${d.files_count} file memori).`;
+    }
+    loadMemory();
+    loadSessions();
+  } catch (err) {
+    if (stEl) stEl.textContent = `Gagal pulihkan dari Google Drive: ${err.message}`;
   }
 }
