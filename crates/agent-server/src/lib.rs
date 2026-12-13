@@ -447,6 +447,7 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
     };
 
     let coding_combo = pick_combo(&[
+        "mimo",
         "toolcall",
         "coding",
         "codestral",
@@ -455,6 +456,7 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
         "flint",
     ]);
     let reasoning_combo = pick_combo(&[
+        "mimo",
         "reasoning",
         "ultra",
         "pro",
@@ -463,7 +465,7 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
         "deepseek",
         "big-pickle",
     ]);
-    let fast_combo = pick_combo(&["flash", "lightning", "fast", "mini", "ember", "iceman"]);
+    let fast_combo = pick_combo(&["mimo", "flash", "lightning", "fast", "mini", "ember", "iceman"]);
     let vision_combo = pick_combo(&["vl", "vision", "omni", "gpt-4o"]);
     let long_ctx_combo = pick_combo(&["gemini", "nemo", "ultra", "super", "deepseek"]);
 
@@ -475,6 +477,7 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
             vision: vision_combo.clone(),
             long_ctx: long_ctx_combo.clone(),
         };
+        state.config.lock().await.roles = auto_roles.clone();
         state.session.lock().await.update_roles(auto_roles);
     }
 

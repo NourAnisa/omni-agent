@@ -3,7 +3,7 @@
 ; optional Always Run as Administrator, 1-click Admin shortcut, and Autostart.
 
 #define MyAppName "Omni Agent"
-#define MyAppVersion "2.0.1"
+#define MyAppVersion "2.0.2"
 #define MyAppPublisher "NourAnisa"
 #define MyAppURL "https://github.com/NourAnisa/omni-agent"
 #define MyAppExeName "OmniAgent.exe"
@@ -33,7 +33,9 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
-CloseApplications=yes
+CloseApplications=force
+CloseApplicationsFilter=*.exe,*.dll
+RestartApplications=no
 ChangesEnvironment=yes
 
 [Languages]
@@ -111,6 +113,16 @@ begin
     CurrentPath := CurrentPath + DirPath;
     RegWriteExpandStringValue(HKCU, 'Environment', 'Path', CurrentPath);
   end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  { Ensure Minimize-to-Tray instances exit cleanly before replacing binaries }
+  Exec('taskkill.exe', '/F /IM OmniAgent.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM omni-desktop.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Result := '';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

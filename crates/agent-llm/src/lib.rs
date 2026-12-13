@@ -92,7 +92,8 @@ impl ModelRouter {
         );
 
         let mut last_err = None;
-        for spec in candidates {
+        let total_candidates = candidates.len();
+        for (idx, spec) in candidates.iter().enumerate() {
             let Some((provider_name, model_id)) = spec.split_once('/') else {
                 warn!(spec = %spec, "invalid model spec, expected provider/model");
                 continue;
@@ -101,11 +102,24 @@ impl ModelRouter {
                 warn!(provider = %provider_name, "provider not found in config");
                 continue;
             };
+            // Never dispatch to unauthenticated api.llm7.io (returns HTTP 401/429 when keyless)
+            let key_l = provider_cfg.api_key.trim().to_ascii_lowercase();
+            let keyless = key_l.is_empty()
+                || matches!(key_l.as_str(), "unused" | "free" | "local" | "none" | "dummy");
+            if provider_cfg.base_url.to_ascii_lowercase().contains("api.llm7.io") && keyless {
+                continue;
+            }
+
+            // Fast failover: when fallback candidates exist, don't hang 90s on a stalled free model
+            let mut effective_cfg = provider_cfg.clone();
+            if idx + 1 < total_candidates && effective_cfg.timeout_secs > 18 {
+                effective_cfg.timeout_secs = 18;
+            }
 
             info!(role = %role, provider = %provider_name, model = %model_id, "dispatching LLM request");
             let t0 = std::time::Instant::now();
             match self
-                .call_provider(provider_name, provider_cfg, model_id, &compacted, tools)
+                .call_provider(provider_name, &effective_cfg, model_id, &compacted, tools)
                 .await
             {
                 Ok(resp) => {

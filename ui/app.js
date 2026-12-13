@@ -1418,9 +1418,21 @@ function bindForms() {
             } else if (currentEvent === "delta" && ev.text) {
               ensureStreamBubble();
               accumulated += ev.text;
-              streamBodyEl.innerHTML = renderMarkdown(accumulated);
-              $("chat-messages").scrollTop = $("chat-messages").scrollHeight;
+              if (!window.__omniStreamRaf) {
+                window.__omniStreamRaf = requestAnimationFrame(() => {
+                  window.__omniStreamRaf = null;
+                  if (streamBodyEl) {
+                    streamBodyEl.innerHTML = renderMarkdown(accumulated);
+                    const box = $("chat-messages");
+                    if (box) box.scrollTop = box.scrollHeight;
+                  }
+                });
+              }
             } else if (currentEvent === "done") {
+              if (window.__omniStreamRaf) {
+                cancelAnimationFrame(window.__omniStreamRaf);
+                window.__omniStreamRaf = null;
+              }
               setBusy(false);
               if (ev.tool_trace && ev.tool_trace.length) {
                 appendToolTrace(ev.tool_trace);
