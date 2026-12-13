@@ -139,7 +139,20 @@ fn run_native_window(url: String) -> Result<()> {
     if let Some(icon) = native_icon {
         window.set_window_icon(Some(icon));
     }
-    let _webview = WebViewBuilder::new().with_url(&url).build(&window)?;
+
+    // Always store WebView2 user data in a writable per-user directory (%LOCALAPPDATA%\OmniAgent\WebView2)
+    // so running from read-only folders like C:\Program Files\Omni Agent never fails without Admin rights.
+    let webview_data_dir = dirs::data_local_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("OmniAgent")
+        .join("WebView2");
+    let _ = std::fs::create_dir_all(&webview_data_dir);
+    std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &webview_data_dir);
+    let mut web_context = wry::WebContext::new(Some(webview_data_dir));
+    let _webview = WebViewBuilder::with_web_context(&mut web_context)
+        .with_url(&url)
+        .build(&window)?;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;

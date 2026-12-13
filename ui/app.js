@@ -1129,14 +1129,14 @@ async function loadEndpoints() {
       const p = providers[name];
       const row = document.createElement("div");
       row.className = "ep-row";
-      row.innerHTML = `<div><strong>${name}</strong> — ${p.base_url}</div><div>tools: ${p.native_tools}</div>`;
+      row.innerHTML = `<div><strong>${escapeHtml(name)}</strong> — ${escapeHtml(p.base_url || "")}</div><div>tools: ${escapeHtml(String(p.native_tools))}</div>`;
       list.appendChild(row);
     }
 
     for (const [role, chain] of Object.entries(roles)) {
       const row = document.createElement("div");
       row.className = "ep-row";
-      row.innerHTML = `<div><strong>role:${role}</strong></div><div>${(chain || []).join(" → ")}</div>`;
+      row.innerHTML = `<div><strong>role:${escapeHtml(role)}</strong></div><div>${escapeHtml((chain || []).join(" → "))}</div>`;
       list.appendChild(row);
     }
   } catch (err) {
@@ -1159,7 +1159,7 @@ async function loadArtifacts() {
       const card = document.createElement("div");
       card.className = "card";
       card.style.marginBottom = "10px";
-      card.innerHTML = `<h3>${art.name}</h3><pre class="code-view" style="max-height:220px"></pre>`;
+      card.innerHTML = `<h3>${escapeHtml(art.name || "")}</h3><pre class="code-view" style="max-height:220px"></pre>`;
       card.querySelector("pre").textContent = art.content || "";
       box.appendChild(card);
     }
@@ -1220,7 +1220,7 @@ async function loadJobs() {
     for (const j of jobs) {
       const row = document.createElement("div");
       row.className = "ep-row";
-      row.innerHTML = `<div><strong>${j.name}</strong> (tiap ${j.interval_secs}s)</div><div>runs: ${j.run_count}</div>`;
+      row.innerHTML = `<div><strong>${escapeHtml(j.name || "")}</strong> (tiap ${Number(j.interval_secs) || 0}s)</div><div>runs: ${Number(j.run_count) || 0}</div>`;
       list.appendChild(row);
     }
   } catch (err) {
@@ -1282,7 +1282,7 @@ async function loadNodes() {
     for (const n of nodes) {
       const row = document.createElement("div");
       row.className = "ep-row";
-      row.innerHTML = `<div><strong>${n.name}</strong></div><div>${n.pairing_token}</div>`;
+      row.innerHTML = `<div><strong>${escapeHtml(n.name || "")}</strong></div><div>${escapeHtml(n.pairing_token || "")}</div>`;
       list.appendChild(row);
     }
   } catch (err) {
