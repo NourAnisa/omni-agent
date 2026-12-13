@@ -256,15 +256,55 @@ function bindActions() {
   });
 
   // File / Image attach + Drag-and-Drop
-  $("btn-attach").addEventListener("click", () => $("file-attach-input").click());
+  // Clean "+" and "⋯" popovers + close on click outside
+  const plusMenu = $("plus-menu");
+  const optMenu = $("options-menu");
+  $("btn-plus-menu")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    optMenu?.classList.add("hidden");
+    plusMenu?.classList.toggle("hidden");
+  });
+  $("btn-options-menu")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    plusMenu?.classList.add("hidden");
+    optMenu?.classList.toggle("hidden");
+  });
+  document.addEventListener("click", (e) => {
+    if (plusMenu && !plusMenu.contains(e.target) && e.target.id !== "btn-plus-menu") {
+      plusMenu.classList.add("hidden");
+    }
+    if (optMenu && !optMenu.contains(e.target) && e.target.id !== "btn-options-menu") {
+      optMenu.classList.add("hidden");
+    }
+  });
+  document.querySelectorAll(".starter-pill").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      const p = pill.dataset.prompt;
+      if (p) {
+        $("chat-input").value = p;
+        $("chat-form").requestSubmit();
+      }
+    });
+  });
+
+  $("btn-attach").addEventListener("click", () => {
+    plusMenu?.classList.add("hidden");
+    $("file-attach-input").click();
+  });
   $("file-attach-input").addEventListener("change", (e) => handleFilesAdded(e.target.files));
-  $("btn-screenshot")?.addEventListener("click", captureScreenAttachment);
-  $("btn-clipboard")?.addEventListener("click", openClipboardAssistant);
+  $("btn-screenshot")?.addEventListener("click", () => {
+    plusMenu?.classList.add("hidden");
+    captureScreenAttachment();
+  });
+  $("btn-clipboard")?.addEventListener("click", () => {
+    plusMenu?.classList.add("hidden");
+    openClipboardAssistant();
+  });
   $("btn-handsfree")?.addEventListener("click", () => {
     handsFreeVoice = !handsFreeVoice;
     const b = $("btn-handsfree");
     if (b) {
-      b.textContent = handsFreeVoice ? "🎙️ Auto ON" : "🎙️ Auto";
+      b.textContent = handsFreeVoice ? "Aktif" : "Mati";
       b.classList.toggle("safe", handsFreeVoice);
     }
     if (handsFreeVoice) toggleVoiceInput();
@@ -352,7 +392,7 @@ function bindActions() {
 function applySafeMode(isSafe) {
   const btn = $("btn-safe-toggle");
   if (!btn) return;
-  btn.textContent = isSafe ? "🛡️ Safe" : "⚡ Turbo";
+  btn.textContent = isSafe ? "Aman" : "Turbo";
   btn.classList.toggle("safe", isSafe);
   btn.classList.toggle("turbo", !isSafe);
 }
@@ -361,17 +401,17 @@ function applySmartMode(mode) {
   const btn = $("btn-deep-toggle");
   if (!btn) return;
   if (mode === "council") {
-    btn.textContent = "🤝 Dewan 3 AI";
+    btn.textContent = "Dewan 3 AI";
     btn.classList.add("safe");
-    btn.title = "Mode Dewan 3 AI: 3 model top bermusyawarah paralel untuk 1 jawaban paling akurat (klik untuk ganti)";
+    btn.title = "3 model top bermusyawarah paralel untuk 1 jawaban paling akurat";
   } else if (mode === "deep") {
-    btn.textContent = "🧠 Pintar+ ON";
+    btn.textContent = "Pintar+";
     btn.classList.add("safe");
-    btn.title = "Mode Pintar+: AI berpikir 2 tahap Draft -> Verifikasi (klik untuk ke Dewan 3 AI)";
+    btn.title = "Berpikir 2 tahap (Draft -> Verifikasi)";
   } else {
-    btn.textContent = "🧠 Pintar+";
+    btn.textContent = "Normal";
     btn.classList.remove("safe");
-    btn.title = "Klik untuk aktifkan Mode Pintar+ (2-tahap) atau Mode Dewan 3 AI";
+    btn.title = "Klik untuk ganti mode berpikir (Normal / Pintar+ / Dewan 3 AI)";
   }
 }
 
@@ -482,12 +522,13 @@ function speakText(text, btn) {
 }
 
 function applyTheme(theme) {
+  const btn = $("btn-theme");
   if (theme === "light") {
     document.documentElement.setAttribute("data-theme", "light");
-    $("btn-theme").textContent = "☀️";
+    if (btn) btn.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>`;
   } else {
     document.documentElement.removeAttribute("data-theme");
-    $("btn-theme").textContent = "🌙";
+    if (btn) btn.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
   }
 }
 

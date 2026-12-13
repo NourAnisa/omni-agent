@@ -16,136 +16,167 @@
 </head>
 <body>
   <div class="layout">
-    <!-- Clean Antigravity-Style Left Sidebar -->
+    <!-- Clean Minimal Sidebar (Claude / Linear Inspired) -->
     <aside id="sidebar" class="sidebar">
       <div class="sidebar-top">
         <div class="brand">
-          <img src="/logo.png" alt="Omni Agent" class="brand-logo" />
+          <img src="/favicon.ico" alt="Omni Agent" class="brand-logo" />
           <span class="brand-name">Omni Agent</span>
         </div>
-        <button id="btn-new-conv" class="btn-new-conv">+ New Conversation</button>
+        <button id="btn-new-conv" class="btn-new-conv">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          <span>Chat Baru</span>
+        </button>
       </div>
 
       <nav class="nav-list">
         <button class="nav-item active" data-view="chat">
-          <span class="nav-icon">💬</span><span>Chat</span>
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span>Chat</span>
         </button>
         <button class="nav-item" data-view="swarm">
-          <span class="nav-icon">❖</span><span>Swarm</span>
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M12 7.5V12l-5 5m5-5 5 5"/></svg>
+          <span>Swarm</span>
         </button>
         <button class="nav-item" data-view="automations">
-          <span class="nav-icon">⏱</span><span>Automations & Hub</span>
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          <span>Otomatisasi</span>
         </button>
         <button class="nav-item" data-view="plugins">
-          <span class="nav-icon">🧩</span><span>Plugins & Skills</span>
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span>Plugins & Skills</span>
         </button>
         <button class="nav-item" data-view="memory">
-          <span class="nav-icon">🧠</span><span>Memory & Profile</span>
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <span>Memori</span>
         </button>
       </nav>
 
       <div class="sidebar-section">
         <div class="section-label">
-          <span>PROJECTS</span>
-          <button id="btn-add-folder" class="icon-btn" title="Buka / Tambah Folder Proyek">+</button>
+          <span>PROYEK</span>
+          <button id="btn-add-folder" class="icon-btn" title="Buka Folder Proyek">+</button>
         </div>
-        <div id="project-list" class="file-tree" style="max-height:110px;margin-bottom:10px">Memuat folder...</div>
+        <div id="project-list" class="file-tree" style="max-height:96px;margin-bottom:10px">Memuat...</div>
 
         <div class="section-label">
-          <span>CONVERSATIONS</span>
-          <button id="btn-reload-sessions" class="icon-btn" title="Muat ulang riwayat chat">↻</button>
+          <span>RIWAYAT</span>
+          <button id="btn-reload-sessions" class="icon-btn" title="Muat ulang riwayat">↻</button>
         </div>
-        <input id="session-search" class="session-search" type="text" placeholder="🔍 Cari chat... (Ctrl+K)" />
-        <div id="session-list" class="file-tree">Memuat riwayat...</div>
+        <input id="session-search" class="session-search" type="text" placeholder="Cari percakapan... (Ctrl+K)" />
+        <div id="session-list" class="file-tree">Memuat...</div>
       </div>
 
       <div class="sidebar-bottom">
         <button class="nav-item" data-view="settings">
-          <span class="nav-icon">⚙️</span><span>Settings & Endpoints</span>
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>Pengaturan</span>
         </button>
       </div>
     </aside>
 
     <!-- Main Content Area -->
     <div class="main-area">
-      <!-- Minimal Top Bar (Antigravity Style) -->
+      <!-- Quiet Minimal Top Bar -->
       <header class="topbar">
         <div class="topbar-left">
-          <button id="btn-toggle-sidebar" class="icon-btn" title="Toggle Sidebar">☰</button>
-          <span id="page-title" class="page-title">New Conversation</span>
+          <button id="btn-toggle-sidebar" class="icon-btn" title="Buka/Tutup Sidebar">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+          </button>
+          <span id="page-title" class="page-title">Chat Baru</span>
         </div>
         <div class="topbar-right">
-          <button id="btn-update-pill" class="safe-pill hidden" title="Versi baru tersedia di GitHub — klik untuk update otomatis">✨ Update</button>
-          <span id="status-dot" class="status-pill online">● Online</span>
-          <button id="btn-lang" class="icon-btn" title="Ganti Bahasa (ID / EN)">ID</button>
-          <button id="btn-theme" class="icon-btn" title="Ganti Tema (Dark / Light)">🌙</button>
-          <button id="btn-toggle-drawer" class="icon-btn" title="Buka/Tutup Panel Kode & Terminal">◫</button>
+          <button id="btn-update-pill" class="quiet-pill hidden" title="Versi baru tersedia di GitHub">Update</button>
+          <span id="status-dot" class="status-pill online">Online</span>
+          <button id="btn-lang" class="icon-btn" title="Bahasa (ID / EN)">ID</button>
+          <button id="btn-theme" class="icon-btn" title="Tema Gelap / Terang">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          </button>
+          <button id="btn-toggle-drawer" class="icon-btn" title="Panel Kode & Terminal">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+          </button>
         </div>
       </header>
 
-      <!-- VIEW 1: Clean Centered Chat View -->
+      <!-- VIEW 1: Calm Centered Chat View -->
       <section id="view-chat" class="view active">
         <div class="chat-layout">
           <div class="chat-column">
             <div id="chat-messages" class="chat-messages">
               <div id="welcome-hero" class="welcome-hero">
-                <img src="/logo.png" alt="Omni Agent" class="welcome-logo" />
-                <h1>Ada yang bisa dibantu?</h1>
-                <p>Pilih model AI di kotak bawah atau klik salah satu contoh cepat:</p>
-                <div class="starter-grid">
-                  <button class="starter-card" data-prompt="Bantu aku menulis pesan atau email yang sopan dan profesional.">
-                    <strong>✍️ Tulis Pesan / Email</strong>
-                    <span>Buat draft rapi dan profesional dalam hitungan detik</span>
-                  </button>
-                  <button class="starter-card" data-prompt="Jelaskan topik ini dengan bahasa sederhana yang mudah dipahami pemula.">
-                    <strong>💡 Jelaskan Sederhana</strong>
-                    <span>Belajar hal baru tanpa istilah teknis yang rumit</span>
-                  </button>
-                  <button class="starter-card" data-prompt="Gunakan repo_map untuk melihat isi proyek ini dan jelaskan strukturnya.">
-                    <strong>📂 Analisis Proyek</strong>
-                    <span>Baca struktur folder & kode secara otomatis</span>
-                  </button>
-                  <button class="starter-card" data-prompt="Buatkan rencana langkah demi langkah untuk menyelesaikan tugasku hari ini.">
-                    <strong>📋 Buat Rencana</strong>
-                    <span>Susun checklist kerja yang teratur dan jelas</span>
-                  </button>
+                <img src="/favicon.ico" alt="Omni Agent" class="welcome-logo" />
+                <h1>Apa yang ingin dikerjakan?</h1>
+                <p>Tulis pertanyaan, kirim link, atau seret dokumen PDF, Word, dan gambar langsung ke kotak di bawah.</p>
+                <div class="starter-pills">
+                  <button class="starter-pill" data-prompt="Bantu aku menulis pesan atau email yang sopan dan profesional.">Tulis email rapi</button>
+                  <button class="starter-pill" data-prompt="Gunakan repo_map untuk melihat isi proyek ini dan jelaskan strukturnya.">Ringkas proyek ini</button>
+                  <button class="starter-pill" data-prompt="Buatkan rencana langkah demi langkah untuk menyelesaikan tugasku hari ini.">Susun rencana kerja</button>
                 </div>
               </div>
             </div>
 
-            <!-- Antigravity-Style Floating Composer with Attach, Model Picker & Voice -->
+            <!-- Uncluttered Floating Composer (5 calm controls + clean popovers) -->
             <div class="composer-wrap">
               <form id="chat-form" class="composer-box">
                 <div id="slash-menu" class="slash-menu hidden"></div>
                 <div id="prompts-menu" class="slash-menu hidden"></div>
                 <div id="clip-menu" class="slash-menu hidden"></div>
+
+                <!-- Clean "+" Tools Popover -->
+                <div id="plus-menu" class="popover-menu hidden">
+                  <button type="button" id="btn-attach" class="popover-item">Lampirkan file, PDF, Word, atau gambar</button>
+                  <button type="button" id="btn-screenshot" class="popover-item">Ambil tangkapan layar</button>
+                  <button type="button" id="btn-clipboard" class="popover-item">Bantu teks dari clipboard</button>
+                  <button type="button" id="btn-prompts" class="popover-item">Prompt tersimpan</button>
+                </div>
+
+                <!-- Clean "Opsi" Popover (advanced toggles tucked neatly away) -->
+                <div id="options-menu" class="popover-menu popover-right hidden">
+                  <div class="popover-row">
+                    <span>Fokus tugas</span>
+                    <select id="role-picker" class="role-select">
+                      <option value="fast">Cepat</option>
+                      <option value="coding" selected>Coding</option>
+                      <option value="reasoning">Analisis</option>
+                      <option value="vision">Visual</option>
+                    </select>
+                  </div>
+                  <div class="popover-row">
+                    <span>Eksekusi otomatis</span>
+                    <button type="button" id="btn-safe-toggle" class="quiet-pill">Turbo</button>
+                  </div>
+                  <div class="popover-row">
+                    <span>Suara otomatis</span>
+                    <button type="button" id="btn-handsfree" class="quiet-pill">Mati</button>
+                  </div>
+                  <button type="button" id="btn-open-settings-quick" class="popover-item">Kelola endpoint AI...</button>
+                </div>
+
                 <div id="attachment-bar" class="attachment-bar"></div>
                 <input type="file" id="file-attach-input" multiple hidden />
-                <textarea id="chat-input" rows="2" placeholder="Ask anything... (Enter untuk kirim, seret file/gambar ke sini)"></textarea>
+                <textarea id="chat-input" rows="2" placeholder="Tulis pesan..."></textarea>
+
                 <div class="composer-bar">
                   <div class="composer-left">
-                    <button type="button" id="btn-attach" class="attach-btn" title="Lampirkan file, PDF, Word, Excel, atau gambar (+)">+</button>
-                    <button type="button" id="btn-screenshot" class="attach-btn" title="1-Klik Lihat Layar Saya (Screenshot Vision)">📷</button>
-                    <button type="button" id="btn-clipboard" class="attach-btn" title="Asisten Cepat Clipboard (Terjemahkan, Ringkas, Perbaiki Bahasa, Balas Sopan)">📋</button>
-                    <button type="button" id="btn-prompts" class="attach-btn" title="Prompt Favorit (⭐)">⭐</button>
-                    <select id="model-picker" class="model-picker" title="Pilih Endpoint & Model AI secara langsung">
-                      <option value="">✦ Auto (Sesuai Role)</option>
+                    <button type="button" id="btn-plus-menu" class="tool-icon-btn" title="Tambah lampiran atau alat">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+                    </button>
+                    <select id="model-picker" class="model-picker" title="Pilih model AI">
+                      <option value="">Auto</option>
                     </select>
-                    <select id="role-picker" class="role-select" title="Gaya / Kecepatan AI">
-                      <option value="fast">⚡ Cepat</option>
-                      <option value="coding" selected>💻 Coding</option>
-                      <option value="reasoning">🧠 Mendalam</option>
-                      <option value="vision">👁️ Visual</option>
-                    </select>
-                    <button type="button" id="btn-open-settings-quick" class="mini-btn" title="Tambah Endpoint AI baru">+ Endpoint</button>
+                    <button type="button" id="btn-deep-toggle" class="quiet-pill" title="Ganti mode berpikir: Normal / Pintar+ / Dewan 3 AI">Normal</button>
                   </div>
                   <div class="composer-right">
-                    <button type="button" id="btn-deep-toggle" class="safe-pill" title="Mode Pintar+: AI berpikir 2 tahap (Draft → Verifikasi & Sempurnakan) untuk jawaban jauh lebih tajam & akurat">🧠 Pintar+</button>
-                    <button type="button" id="btn-safe-toggle" class="safe-pill turbo" title="Klik untuk ganti antara Mode Turbo (otomatis) & Mode Aman (blokir perubahan file/shell)">⚡ Turbo</button>
-                    <button type="button" id="btn-voice" class="voice-btn" title="Bicara dengan Mikrofon (Bahasa Indonesia)">🎤</button>
-                    <button type="button" id="btn-handsfree" class="safe-pill" title="Mode Suara Hands-Free: AI otomatis membacakan jawaban & mendengarkan lagi">🎙️ Auto</button>
-                    <button type="button" id="btn-stop" class="stop-btn hidden" title="Hentikan jawaban AI">■</button>
-                    <button type="submit" id="btn-send" class="send-btn" title="Kirim pesan">↑</button>
+                    <button type="button" id="btn-options-menu" class="tool-icon-btn" title="Opsi lanjutan">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg>
+                    </button>
+                    <button type="button" id="btn-voice" class="tool-icon-btn" title="Bicara dengan mikrofon">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+                    </button>
+                    <button type="button" id="btn-stop" class="stop-btn hidden" title="Hentikan">■</button>
+                    <button type="submit" id="btn-send" class="send-btn" title="Kirim">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                    </button>
                   </div>
                 </div>
               </form>
