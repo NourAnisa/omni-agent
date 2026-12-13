@@ -287,37 +287,58 @@ fn main() -> Result<()> {
 
     #[cfg(target_os = "windows")]
     try_autostart_local_bansos(&workspace_dir);
-    let port = args.port.unwrap_or(config.daemon.port);
+    let requested_port = args.port.unwrap_or(config.daemon.port);
     let host = if args.lan {
         "0.0.0.0".to_string()
     } else {
         config.daemon.host.clone()
     };
+
+    // Check if requested_port is already taken. Only reuse it if the running daemon is the EXACT
+    // same Omni Agent version; otherwise pick a fresh free local port so stale old daemons never
+    // hijack the new UI/backend.
+    let mut port = requested_port;
+    let mut reuse_existing = false;
+    if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", requested_port)) {
+        use std::io::{Read, Write};
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+        let req = format!(
+            "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{requested_port}\r\nConnection: close\r\n\r\n"
+        );
+        let mut buf = String::new();
+        let same_ver = stream.write_all(req.as_bytes()).is_ok()
+            && stream.read_to_string(&mut buf).is_ok()
+            && buf.contains(&format!("\"version\":\"{}\"", env!("CARGO_PKG_VERSION")));
+        if same_ver {
+            reuse_existing = true;
+        } else if let Ok(l) = std::net::TcpListener::bind("127.0.0.1:0") {
+            if let Ok(addr) = l.local_addr() {
+                port = addr.port();
+            }
+        }
+    }
+
     let url = format!("http://127.0.0.1:{port}/");
 
     // Start local Rust server on a lightweight 2-thread background Tokio runtime
-    // unless a daemon is already listening on this port.
+    // unless a matching-version daemon is already listening on this port.
     let server_url = url.clone();
-    std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("failed to build Tokio runtime");
+    if !reuse_existing {
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("failed to build Tokio runtime");
 
-        rt.block_on(async move {
-            if tokio::net::TcpStream::connect(("127.0.0.1", port))
-                .await
-                .is_ok()
-            {
-                println!("Reusing active Omni Agent daemon on {server_url}");
-                return;
-            }
-            if let Err(err) = run_server(config, config_path, workspace_dir, &host, port).await {
-                eprintln!("Omni server error: {err}");
-            }
+            rt.block_on(async move {
+                if let Err(err) = run_server(config, config_path, workspace_dir, &host, port).await {
+                    eprintln!("Omni server error on {server_url}: {err}");
+                }
+            });
         });
-    });
+    }
 
     // Brief wait so localhost HTTP server is bound before WebView loads
     std::thread::sleep(Duration::from_millis(350));

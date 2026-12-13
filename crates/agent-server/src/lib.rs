@@ -321,6 +321,11 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
                 key_lower.as_str(),
                 "unused" | "free" | "local" | "bansos" | "none" | "dummy"
             );
+        // api.llm7.io now requires a valid API key for /v1/chat/completions (HTTP 401 when keyless),
+        // even though /v1/models returns 200. Never list unauthenticated llm7 models as active.
+        if p.base_url.to_ascii_lowercase().contains("api.llm7.io") && is_keyless {
+            continue;
+        }
         let t0 = std::time::Instant::now();
         if let Ok(resp) = client.get(&url).bearer_auth(&p.api_key).send().await {
             let latency_ms = t0.elapsed().as_millis() as u64;

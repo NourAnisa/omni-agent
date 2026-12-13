@@ -1,12 +1,12 @@
 {
-  "version": "1.6.2",
-  "description": "Omni Agent — Lightweight Native Rust Autonomous AI Agent (~25 MB RAM, local-first, keyless free AI)",
+  "version": "1.6.3",
+  "description": "Omni Agent â€” Lightweight Native Rust Autonomous AI Agent (~25 MB RAM, local-first, keyless free AI)",
   "homepage": "https://github.com/NourAnisa/omni-agent",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/NourAnisa/omni-agent/releases/download/v1.6.2/OmniAgent-Windows-v1.6.2.zip",
-      "hash": "c03a37f22d2b3a10e95e570003621225e096f199aa9162df08b5052d8a102a00"
+      "url": "https://github.com/NourAnisa/omni-agent/releases/download/v1.6.3/OmniAgent-Windows-v1.6.3.zip",
+      "hash": "71932f0c6e0155bf820694c1d4f396c84a71c4bb2ddda330a851d24de41130ff"
     }
   },
   "bin": "OmniAgent.exe",
