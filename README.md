@@ -23,17 +23,25 @@ Menggabungkan kekuatan terbaik dari **omp.sh**, **Antigravity**, **OpenHands**, 
 
 ### 🪟 Windows 10 / 11 (64-bit)
 
-**Cara 1 — 1-Baris PowerShell (Paling Cepat & Bebas Blokir Browser):**
+**Cara 1 — 1-Baris PowerShell (Paling Cepat & 100% Bebas Blokir Chrome/Thorium):**
 Buka **PowerShell**, lalu tempel perintah berikut:
 ```powershell
 irm https://raw.githubusercontent.com/NourAnisa/omni-agent/main/install.ps1 | iex
 ```
 *(Otomatis mengunduh rilis terbaru, memverifikasi integritas **SHA-256**, dan membuka wizard installasi Next → Install → Finish lengkap dengan shortcut Desktop, Start Menu, & opsi Run as Administrator.)*
 
-**Cara 2 — Unduh Manual dari GitHub Releases:**
-- 📦 **[Bundel ZIP Windows (Installer + Portabel)](https://github.com/NourAnisa/omni-agent/releases/latest)**
+**Cara 2 — Via Scoop Package Manager (Bebas Blokir Browser & Auto-Update):**
+```powershell
+scoop bucket add omni https://github.com/NourAnisa/omni-agent
+scoop install omni/omni-agent
+```
+
+**Cara 3 — Unduh Manual dari GitHub Releases:**
+- 📦 **[Bundel ZIP Windows — Direkomendasikan (`OmniAgent-Windows-*.zip`)](https://github.com/NourAnisa/omni-agent/releases/latest)** *(berisi Installer + Portabel 1-File)*
 - 🛠️ **[Installer Windows User-Mode (`OmniAgent-Setup-*.exe`)](https://github.com/NourAnisa/omni-agent/releases/latest)**
 - 🚀 **[Portabel 1-File (`OmniAgent.exe`)](https://github.com/NourAnisa/omni-agent/releases/latest)** *(langsung klik ganda tanpa install)*
+
+> **Catatan Unduh Manual `.exe`:** Karena Omni Agent adalah proyek open-source baru tanpa sertifikat berbayar (Code Signing), Chrome/Thorium kadang menampilkan peringatan *"This file is dangerous"*. Gunakan **Cara 1 (PowerShell)**, **Cara 2 (Scoop)**, atau unduh file **`.zip`** untuk bebas peringatan. Semua file dilengkapi verifikasi resmi di `SHA256SUMS.txt`.
 
 ### 🍏 macOS (Apple Silicon & Intel) & 🐧 Linux (x64 & ARM64)
 Jalankan 1 perintah di Terminal (otomatis build binary ringan + membuat **macOS `.app` Bundle** / **Linux `.desktop` Launcher**):

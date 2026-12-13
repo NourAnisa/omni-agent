@@ -1,0 +1,11 @@
+PackageIdentifier: NourAnisa.OmniAgent
+PackageVersion: 1.6.2
+InstallerType: inno
+Scope: user
+UpgradeBehavior: install
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/NourAnisa/omni-agent/releases/download/v1.6.2/OmniAgent-Setup-1.6.2.exe
+    InstallerSha256: D00E08D3A8C5332F5CC6D3BA84FC0FE6178C299F2CF610B62156096E2145A0CD
+ManifestType: installer
+ManifestVersion: 1.6.0

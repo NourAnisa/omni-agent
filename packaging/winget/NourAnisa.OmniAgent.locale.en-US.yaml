@@ -1,0 +1,20 @@
+PackageIdentifier: NourAnisa.OmniAgent
+PackageVersion: 1.6.2
+PackageLocale: en-US
+Publisher: NourAnisa
+PublisherUrl: https://github.com/NourAnisa
+PublisherSupportUrl: https://github.com/NourAnisa/omni-agent/issues
+PackageName: Omni Agent
+PackageUrl: https://github.com/NourAnisa/omni-agent
+License: MIT
+LicenseUrl: https://github.com/NourAnisa/omni-agent/blob/main/LICENSE
+ShortDescription: Lightweight native Rust autonomous AI agent (~25 MB RAM) with keyless free AI, local RAG, and multi-model orchestration.
+Tags:
+  - ai
+  - agent
+  - assistant
+  - rust
+  - coding
+  - llm
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0
