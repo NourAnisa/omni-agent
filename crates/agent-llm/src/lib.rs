@@ -24,6 +24,7 @@ pub struct CompletionResponse {
 
 /// Multi-provider LLM Router with Model Roles and automatic failover
 /// (Devra 9Router primary -> Bansos Router fallback).
+#[derive(Clone)]
 pub struct ModelRouter {
     config: AgentConfig,
     http: Client,
@@ -91,9 +92,9 @@ impl ModelRouter {
             self.config.memory.protect_recent_messages,
         );
 
-        let mut last_err = None;
-        let total_candidates = candidates.len();
-        for (idx, spec) in candidates.iter().enumerate() {
+        // Filter to valid, authenticated candidates first
+        let mut valid_candidates: Vec<(String, ProviderConfig, String, String)> = Vec::new();
+        for spec in candidates {
             let Some((provider_name, model_id)) = spec.split_once('/') else {
                 warn!(spec = %spec, "invalid model spec, expected provider/model");
                 continue;
@@ -102,39 +103,81 @@ impl ModelRouter {
                 warn!(provider = %provider_name, "provider not found in config");
                 continue;
             };
-            // Never dispatch to unauthenticated api.llm7.io (returns HTTP 401/429 when keyless)
             let key_l = provider_cfg.api_key.trim().to_ascii_lowercase();
             let keyless = key_l.is_empty()
                 || matches!(key_l.as_str(), "unused" | "free" | "local" | "none" | "dummy");
             if provider_cfg.base_url.to_ascii_lowercase().contains("api.llm7.io") && keyless {
                 continue;
             }
+            valid_candidates.push((
+                provider_name.to_string(),
+                provider_cfg.clone(),
+                model_id.to_string(),
+                spec.clone(),
+            ));
+        }
 
-            // Fast failover: when fallback candidates exist, don't hang 90s on a stalled free model
-            let mut effective_cfg = provider_cfg.clone();
-            if idx + 1 < total_candidates && effective_cfg.timeout_secs > 18 {
-                effective_cfg.timeout_secs = 18;
+        if valid_candidates.is_empty() {
+            return Err(anyhow!("no active model candidates available for role {role}"));
+        }
+
+        // Parallel Racing Auto-Combo: race up to 3 candidates concurrently per wave so the
+        // fastest healthy model wins in ~2-4s and stalled free models never block the user!
+        let mut last_err = None;
+        for chunk in valid_candidates.chunks(3) {
+            if chunk.len() == 1 {
+                let (provider_name, mut cfg, model_id, spec) = chunk[0].clone();
+                if cfg.timeout_secs > 25 {
+                    cfg.timeout_secs = 25;
+                }
+                let t0 = std::time::Instant::now();
+                match self
+                    .call_provider(&provider_name, &cfg, &model_id, &compacted, tools)
+                    .await
+                {
+                    Ok(resp) => {
+                        record_model_outcome(&spec, true, t0.elapsed().as_millis() as u64);
+                        return Ok(resp);
+                    }
+                    Err(err) => {
+                        record_model_outcome(&spec, false, t0.elapsed().as_millis() as u64);
+                        last_err = Some(err);
+                    }
+                }
+                continue;
             }
 
-            info!(role = %role, provider = %provider_name, model = %model_id, "dispatching LLM request");
-            let t0 = std::time::Instant::now();
-            match self
-                .call_provider(provider_name, &effective_cfg, model_id, &compacted, tools)
-                .await
-            {
-                Ok(resp) => {
-                    record_model_outcome(spec, true, t0.elapsed().as_millis() as u64);
-                    return Ok(resp);
+            let mut set = tokio::task::JoinSet::new();
+            for (provider_name, mut cfg, model_id, spec) in chunk.iter().cloned() {
+                if cfg.timeout_secs > 15 {
+                    cfg.timeout_secs = 15;
                 }
-                Err(err) => {
-                    record_model_outcome(spec, false, t0.elapsed().as_millis() as u64);
-                    warn!(
-                        provider = %provider_name,
-                        model = %model_id,
-                        error = %err,
-                        "provider call failed, failing over to next candidate"
-                    );
-                    last_err = Some(err);
+                let client_clone = self.clone();
+                let msgs_clone = compacted.clone();
+                let tools_clone = tools.to_vec();
+                set.spawn(async move {
+                    let t0 = std::time::Instant::now();
+                    let res = client_clone
+                        .call_provider(&provider_name, &cfg, &model_id, &msgs_clone, &tools_clone)
+                        .await;
+                    (spec, t0.elapsed().as_millis() as u64, res)
+                });
+            }
+
+            while let Some(joined) = set.join_next().await {
+                if let Ok((spec, ms, res)) = joined {
+                    match res {
+                        Ok(resp) => {
+                            record_model_outcome(&spec, true, ms);
+                            set.abort_all();
+                            return Ok(resp);
+                        }
+                        Err(err) => {
+                            record_model_outcome(&spec, false, ms);
+                            warn!(spec = %spec, error = %err, "racing candidate failed");
+                            last_err = Some(err);
+                        }
+                    }
                 }
             }
         }

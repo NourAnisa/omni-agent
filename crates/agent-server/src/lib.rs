@@ -416,15 +416,25 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
         .unwrap_or_default();
 
     let score_for = |spec: &str| -> i64 {
+        let low = spec.to_ascii_lowercase();
+        let fast_bonus: i64 = if low.contains("mimo") {
+            220
+        } else if low.contains("deepseek") {
+            80
+        } else if low.contains("flash") {
+            40
+        } else {
+            0
+        };
         if let Some(entry) = scores_map.get(spec) {
             let ok = entry["ok"].as_i64().unwrap_or(0);
             let fail = entry["fail"].as_i64().unwrap_or(0);
             let avg_ms = entry["avg_ms"].as_i64().unwrap_or(2000);
             let total = (ok + fail).max(1);
             let rate = (ok * 100) / total;
-            rate * 10 - (fail * 40) - (avg_ms / 150)
+            rate * 10 - (fail * 60) - (avg_ms / 150) + fast_bonus
         } else {
-            500 // neutral baseline for untested models
+            500 + fast_bonus // prefer proven fast models on cold start
         }
     };
 
@@ -442,7 +452,7 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
             matched = online_specs.clone();
         }
         matched.sort_by(|a, b| score_for(b).cmp(&score_for(a)));
-        matched.truncate(5);
+        matched.truncate(6);
         matched
     };
 

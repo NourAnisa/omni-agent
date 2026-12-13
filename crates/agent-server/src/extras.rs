@@ -9,16 +9,207 @@ use flate2::read::{DeflateDecoder, ZlibDecoder};
 use serde::Serialize;
 use std::io::Read;
 
-/// Extracts readable plain text from `.docx`, `.xlsx`, `.pptx`, `.pdf`, or text/CSV files locally.
+/// Extracts readable plain text from `.docx`, `.xlsx`, `.pptx`, `.pdf` (including scanned PDFs via
+/// Windows native OCR), or image files (`.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`) locally.
 pub fn extract_document_text(filename: &str, bytes: &[u8]) -> Result<String> {
     let lower = filename.to_ascii_lowercase();
     if lower.ends_with(".docx") || lower.ends_with(".xlsx") || lower.ends_with(".pptx") {
         extract_ooxml_zip_text(bytes, &lower)
     } else if lower.ends_with(".pdf") {
         extract_pdf_text(bytes)
+    } else if lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".webp")
+        || lower.ends_with(".bmp")
+    {
+        let ext = lower.rsplit('.').next().unwrap_or("png");
+        run_windows_ocr_image(bytes, ext)
+            .ok_or_else(|| anyhow!("Tidak ada teks yang terbaca dari gambar ini."))
     } else {
         Ok(String::from_utf8_lossy(bytes).into_owned())
     }
+}
+
+/// Native Windows 10/11 WinRT OCR for images (0 MB extra dependencies).
+#[cfg(target_os = "windows")]
+fn run_windows_ocr_image(bytes: &[u8], ext: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let img_path = std::env::temp_dir().join(format!("omni_ocr_{}_{}.{ext}", std::process::id(), ts));
+    let ps_path = std::env::temp_dir().join(format!("omni_ocr_{}_{}.ps1", std::process::id(), ts));
+    std::fs::write(&img_path, bytes).ok()?;
+
+    let script = r#"
+param([string]$ImgPath)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+function Await($WinRtTask, $ResultType) {
+  $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
+  $netTask = $asTask.Invoke($null, @($WinRtTask))
+  $netTask.Wait(-1) | Out-Null
+  $netTask.Result
+}
+$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
+$null = [Windows.Graphics.Imaging.SoftwareBitmap, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
+$null = [Windows.Media.Ocr.OcrResult, Windows.Foundation, ContentType=WindowsRuntime]
+
+$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+if ($null -eq $engine) {
+  $lang = New-Object Windows.Globalization.Language("en-US")
+  $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang)
+}
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($ImgPath)) ([Windows.Storage.StorageFile])
+$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$res = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+$lines = $res.Lines | ForEach-Object { $_.Text }
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+[Console]::Write(($lines -join "`n"))
+"#;
+    std::fs::write(&ps_path, script).ok()?;
+
+    let out = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            ps_path.to_str().unwrap_or_default(),
+            img_path.to_str().unwrap_or_default(),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok();
+
+    let _ = std::fs::remove_file(&img_path);
+    let _ = std::fs::remove_file(&ps_path);
+
+    let out = out?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.chars().take(16_000).collect())
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn run_windows_ocr_image(_bytes: &[u8], _ext: &str) -> Option<String> {
+    None
+}
+
+/// Native Windows 10/11 WinRT OCR for scanned image PDFs (renders up to 8 pages via PdfDocument + OcrEngine).
+#[cfg(target_os = "windows")]
+fn run_windows_ocr_pdf(bytes: &[u8]) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let pdf_path = std::env::temp_dir().join(format!("omni_ocrpdf_{}_{}.pdf", std::process::id(), ts));
+    let ps_path = std::env::temp_dir().join(format!("omni_ocrpdf_{}_{}.ps1", std::process::id(), ts));
+    std::fs::write(&pdf_path, bytes).ok()?;
+
+    let script = r#"
+param([string]$PdfPath)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+$asTaskAction = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction' })[0]
+function Await($WinRtTask, $ResultType) {
+  $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
+  $netTask = $asTask.Invoke($null, @($WinRtTask))
+  $netTask.Wait(-1) | Out-Null
+  $netTask.Result
+}
+function AwaitAction($WinRtTask) {
+  $netTask = $asTaskAction.Invoke($null, @($WinRtTask))
+  $netTask.Wait(-1) | Out-Null
+}
+$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
+$null = [Windows.Data.Pdf.PdfDocument, Windows.Data.Pdf, ContentType=WindowsRuntime]
+$null = [Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Storage.Streams, ContentType=WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
+$null = [Windows.Graphics.Imaging.SoftwareBitmap, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
+$null = [Windows.Media.Ocr.OcrResult, Windows.Foundation, ContentType=WindowsRuntime]
+
+$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+if ($null -eq $engine) {
+  $lang = New-Object Windows.Globalization.Language("en-US")
+  $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang)
+}
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($PdfPath)) ([Windows.Storage.StorageFile])
+$doc = Await ([Windows.Data.Pdf.PdfDocument]::LoadFromFileAsync($file)) ([Windows.Data.Pdf.PdfDocument])
+$maxPages = [Math]::Min([int]$doc.PageCount, 8)
+$all = @()
+for ($i = 0; $i -lt $maxPages; $i++) {
+  $page = $doc.GetPage([uint32]$i)
+  $mem = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
+  AwaitAction ($page.RenderToStreamAsync($mem))
+  $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($mem)) ([Windows.Graphics.Imaging.BitmapDecoder])
+  $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+  $res = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+  $lines = ($res.Lines | ForEach-Object { $_.Text }) -join "`n"
+  if ($lines.Trim().Length -gt 0) {
+    $all += "[Halaman $($i + 1)]`n$lines"
+  }
+  $mem.Dispose()
+  $page.Dispose()
+}
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+[Console]::Write(($all -join "`n`n"))
+"#;
+    std::fs::write(&ps_path, script).ok()?;
+
+    let out = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            ps_path.to_str().unwrap_or_default(),
+            pdf_path.to_str().unwrap_or_default(),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok();
+
+    let _ = std::fs::remove_file(&pdf_path);
+    let _ = std::fs::remove_file(&ps_path);
+
+    let out = out?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.chars().take(24_000).collect())
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn run_windows_ocr_pdf(_bytes: &[u8]) -> Option<String> {
+    None
 }
 
 /// Minimal pure-Rust ZIP local-file-header reader for OOXML (.docx / .xlsx / .pptx)
@@ -303,8 +494,12 @@ fn extract_pdf_text(bytes: &[u8]) -> Result<String> {
         .join("\n");
 
     if !looks_like_readable_text(&cleaned) {
+        // Tier 4: Scanned image PDF — run native Windows WinRT PdfDocument + OcrEngine!
+        if let Some(ocr_txt) = run_windows_ocr_pdf(bytes) {
+            return Ok(ocr_txt);
+        }
         return Err(anyhow!(
-            "PDF ini kemungkinan berupa scan gambar atau memakai font khusus tanpa lapisan teks. Gunakan tombol Screen Vision atau kirim sebagai gambar."
+            "PDF ini tidak memiliki teks yang bisa dibaca (scan buram/kosong). Coba unggah sebagai gambar resolusi lebih tinggi."
         ));
     }
     Ok(cleaned.chars().take(24_000).collect())

@@ -650,6 +650,24 @@ function handleFilesAdded(fileList) {
         });
         renderAttachments();
         if ($("role-picker")) $("role-picker").value = "vision";
+        // Silently run local Windows OCR in background so even text-only free models can read receipts/screenshots!
+        fetch("/api/extract-doc", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: file.name, data_base64: raw })
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            if (d && d.text && d.text.trim().length >= 4) {
+              pendingAttachments.push({
+                name: `${file.name} (OCR ${d.chars} teks)`,
+                kind: "doc",
+                content: `[Hasil OCR Lokal dari ${file.name}]\n${d.text}`
+              });
+              renderAttachments();
+            }
+          })
+          .catch(() => {});
       } else if (isBinaryDoc) {
         const idx = pendingAttachments.length;
         pendingAttachments.push({
