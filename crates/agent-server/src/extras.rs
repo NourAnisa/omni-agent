@@ -151,10 +151,104 @@ fn strip_xml_tags(xml: &str) -> String {
         .replace("&apos;", "'")
 }
 
-/// Battle-tested pure-Rust PDF text extractor: tries `pdf-extract` (supports CIDFont, ToUnicode
-/// CMap, UTF-16, Word/Canva/Google Docs exports) inside `catch_unwind`, with `flate2` fallback.
+/// Reject garbage CIDFont glyph-ID dumps like "! \" # $ % & ' ( ( (" where <45% are real letters/digits.
+fn looks_like_readable_text(s: &str) -> bool {
+    let mut non_ws = 0usize;
+    let mut alnum = 0usize;
+    for ch in s.chars().take(4000) {
+        if ch.is_whitespace() {
+            continue;
+        }
+        non_ws += 1;
+        if ch.is_alphanumeric() {
+            alnum += 1;
+        }
+    }
+    non_ws >= 20 && (alnum * 100 / non_ws) >= 45
+}
+
+fn try_python_pdf_extract(bytes: &[u8]) -> Option<String> {
+    let tmp = std::env::temp_dir().join(format!(
+        "omni_pdf_{}_{}.pdf",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    ));
+    std::fs::write(&tmp, bytes).ok()?;
+
+    let script = r#"
+import sys
+path = sys.argv[1]
+txt = ""
+for mod in ("pypdf", "PyPDF2"):
+    try:
+        m = __import__(mod)
+        r = m.PdfReader(path)
+        txt = "\n\n".join((p.extract_text() or "") for p in r.pages)
+        if txt.strip():
+            break
+    except Exception:
+        pass
+if not txt.strip():
+    try:
+        import fitz
+        doc = fitz.open(path)
+        txt = "\n\n".join(p.get_text("text") for p in doc)
+    except Exception:
+        pass
+if not txt.strip():
+    try:
+        import pdfplumber
+        with pdfplumber.open(path) as pdf:
+            txt = "\n\n".join((p.extract_text() or "") for p in pdf.pages)
+    except Exception:
+        pass
+sys.stdout.buffer.write(txt.encode("utf-8", errors="ignore"))
+"#;
+
+    let mut result = None;
+    for py in ["python", "python3", "py"] {
+        let mut cmd = std::process::Command::new(py);
+        cmd.args(["-c", script, tmp.to_str().unwrap_or_default()]);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        if let Ok(out) = cmd.output() {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).to_string();
+                let cleaned = s
+                    .lines()
+                    .map(|l| l.trim())
+                    .filter(|l| !l.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if looks_like_readable_text(&cleaned) {
+                    result = Some(cleaned.chars().take(24_000).collect());
+                    break;
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&tmp);
+    result
+}
+
+/// 3-tier PDF text extractor:
+/// 1. Python (`pypdf` / `PyPDF2` / `fitz` / `pdfplumber`) — decodes CIDFont/ToUnicode/gov PDFs cleanly
+/// 2. Pure-Rust `pdf-extract` (inside `catch_unwind`) with readability validation
+/// 3. Lightweight `flate2` operator fallback with readability validation
 fn extract_pdf_text(bytes: &[u8]) -> Result<String> {
-    // 1. Primary: full PDF parser via `pdf-extract` (safe against panics on malformed PDFs)
+    // 1. Primary: Python PDF engines (best CIDFont/CMap/Unicode fidelity)
+    if let Some(py_txt) = try_python_pdf_extract(bytes) {
+        return Ok(py_txt);
+    }
+
+    // 2. Secondary: pure-Rust `pdf-extract` (safe against panics on malformed PDFs)
     if let Ok(Ok(extracted)) = std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem(bytes)) {
         let cleaned = extracted
             .lines()
@@ -162,12 +256,12 @@ fn extract_pdf_text(bytes: &[u8]) -> Result<String> {
             .filter(|l| !l.is_empty())
             .collect::<Vec<_>>()
             .join("\n");
-        if cleaned.chars().count() >= 20 {
+        if looks_like_readable_text(&cleaned) {
             return Ok(cleaned.chars().take(24_000).collect());
         }
     }
 
-    // 2. Fallback: lightweight FlateDecode stream operator scanner
+    // 3. Fallback: lightweight FlateDecode stream operator scanner
     let mut out = String::new();
     let mut pos = 0usize;
 
@@ -208,9 +302,9 @@ fn extract_pdf_text(bytes: &[u8]) -> Result<String> {
         .collect::<Vec<_>>()
         .join("\n");
 
-    if cleaned.trim().is_empty() {
+    if !looks_like_readable_text(&cleaned) {
         return Err(anyhow!(
-            "PDF ini kemungkinan berupa scan gambar (tanpa lapisan teks). Gunakan tombol 📷 Screen Vision atau kirim sebagai gambar."
+            "PDF ini kemungkinan berupa scan gambar atau memakai font khusus tanpa lapisan teks. Gunakan tombol Screen Vision atau kirim sebagai gambar."
         ));
     }
     Ok(cleaned.chars().take(24_000).collect())
