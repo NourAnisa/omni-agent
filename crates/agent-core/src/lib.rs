@@ -495,7 +495,13 @@ impl AgentSession {
             self.role
         };
 
-        let schemas = self.tools.schemas();
+        // Only inject heavy XML/JSON tool schemas when the user actually asks for file/shell/code/video tools.
+        // Keeping normal chat, writing, and PDF/link analysis noise-free dramatically improves LLM intelligence!
+        let schemas = if needs_agent_tools(&raw_input) {
+            self.tools.schemas()
+        } else {
+            Vec::new()
+        };
 
         for step in 0..self.max_steps {
             let resp = self
@@ -858,6 +864,20 @@ fn needs_live_web_search(text: &str) -> bool {
 
 /// Smart Auto-Intent Classifier: automatically picks Coding, Reasoning, or Fast role
 /// when the user uses Auto Combo without manually pinning a model.
+/// Returns true only when the user's request genuinely needs local workspace/shell/video/python tools.
+fn needs_agent_tools(input: &str) -> bool {
+    let low = input.to_ascii_lowercase();
+    const TOOL_HINTS: &[&str] = &[
+        "buat file", "tulis file", "edit file", "hapus file", "ubah file", "baca file",
+        "folder", "direktori", "terminal", "jalankan perintah", "shell", "powershell",
+        "git ", "cargo ", "npm ", "pip ", "python", "hitung", "statistik", "grafik",
+        "chart", "edit video", "potong video", ".mp4", ".mov", ".mkv", "kompres video",
+        "reels", "tiktok", "watermark", "jumpcut", "refactor", "perbaiki bug", "fix bug",
+        "compile", "build", "create file", "write file", "run command", "ls ", "dir ",
+    ];
+    TOOL_HINTS.iter().any(|k| low.contains(k))
+}
+
 fn classify_intent_role(text: &str, fallback: ModelRole) -> ModelRole {
     let lower = text.to_ascii_lowercase();
     const CODE_HINTS: &[&str] = &[

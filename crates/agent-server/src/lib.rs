@@ -417,12 +417,25 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
 
     let score_for = |spec: &str| -> i64 {
         let low = spec.to_ascii_lowercase();
-        let fast_bonus: i64 = if low.contains("mimo") {
-            220
+        // Prioritize verified fast, high-intelligence 27B-120B flagship models first!
+        let smart_bonus: i64 = if low.contains("gpt-oss-120b") {
+            420
+        } else if low.contains("qwen3.8") {
+            390
+        } else if low.contains("llama-3_3-70b") || low.contains("llama-3.3-70b") {
+            380
+        } else if low.contains("qwen3.6-35b") {
+            360
+        } else if low.contains("qwen2.5-vl-72b") {
+            340
         } else if low.contains("deepseek") {
-            80
+            240
+        } else if low.contains("mimo") {
+            200
+        } else if low.contains("kilo-auto") {
+            160
         } else if low.contains("flash") {
-            40
+            60
         } else {
             0
         };
@@ -432,13 +445,13 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
             let avg_ms = entry["avg_ms"].as_i64().unwrap_or(2000);
             let total = (ok + fail).max(1);
             let rate = (ok * 100) / total;
-            rate * 10 - (fail * 60) - (avg_ms / 150) + fast_bonus
+            rate * 10 - (fail * 60) - (avg_ms / 150) + smart_bonus
         } else {
-            500 + fast_bonus // prefer proven fast models on cold start
+            500 + smart_bonus
         }
     };
 
-    // Automatically build Smart Combos from live/online models ranked by self-scoring reliability & speed
+    // Automatically build Smart Combos from live/online models ranked by flagship intelligence & speed
     let pick_combo = |keywords: &[&str]| -> Vec<String> {
         let mut matched: Vec<String> = online_specs
             .iter()
@@ -457,27 +470,42 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
     };
 
     let coding_combo = pick_combo(&[
-        "mimo",
-        "toolcall",
-        "coding",
-        "codestral",
-        "kilo-auto",
+        "gpt-oss-120b",
+        "qwen3.8",
+        "qwen3.6-35b",
+        "llama-3_3-70b",
         "deepseek",
-        "flint",
+        "kilo-auto",
+        "codestral",
+        "toolcall",
     ]);
     let reasoning_combo = pick_combo(&[
-        "mimo",
-        "reasoning",
-        "ultra",
-        "pro",
-        "savant",
-        "r1",
+        "gpt-oss-120b",
+        "qwen3.6-35b",
+        "llama-3_3-70b",
+        "qwen3.8",
         "deepseek",
-        "big-pickle",
+        "reasoning",
+        "savant",
     ]);
-    let fast_combo = pick_combo(&["mimo", "flash", "lightning", "fast", "mini", "ember", "iceman"]);
-    let vision_combo = pick_combo(&["vl", "vision", "omni", "gpt-4o"]);
-    let long_ctx_combo = pick_combo(&["gemini", "nemo", "ultra", "super", "deepseek"]);
+    let fast_combo = pick_combo(&[
+        "qwen3.8",
+        "llama-3_3-70b",
+        "gpt-oss-120b",
+        "qwen3.6-35b",
+        "kilo-auto",
+        "mimo",
+        "flash",
+    ]);
+    let vision_combo = pick_combo(&["qwen2.5-vl-72b", "vl", "vision", "omni", "gpt-4o"]);
+    let long_ctx_combo = pick_combo(&[
+        "gpt-oss-120b",
+        "llama-3_3-70b",
+        "qwen3.8",
+        "qwen3.6-35b",
+        "gemini",
+        "deepseek",
+    ]);
 
     if !online_specs.is_empty() {
         let auto_roles = agent_proto::RoleRoutingConfig {
