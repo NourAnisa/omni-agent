@@ -129,6 +129,7 @@
                   <button type="button" id="btn-clipboard" class="popover-item">Bantu teks dari clipboard</button>
                   <button type="button" id="btn-prompts" class="popover-item">Prompt tersimpan</button>
                   <button type="button" id="btn-batch-modal" class="popover-item">Rapikan / gabung file folder (Preview aman)</button>
+                  <button type="button" id="btn-video-modal" class="popover-item">Edit video (potong, 9:16, kompres, audio, GIF)</button>
                   <button type="button" id="btn-spotlight-open" class="popover-item">Spotlight cepat (Alt+Shift+Space)</button>
                 </div>
 
@@ -526,6 +527,45 @@
           <span id="batch-status" class="muted" style="font-size:12.5px;"></span>
         </div>
         <div id="batch-preview-list" class="card" style="max-height:280px;overflow-y:auto;font-family:var(--mono);font-size:12px;line-height:1.5;">Klik "Preview Rencana" untuk melihat daftar file yang akan diubah sebelum dieksekusi.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Minimalist AI Video Editor Modal (FFmpeg Local) -->
+  <div id="video-modal" class="preview-modal hidden">
+    <div class="preview-modal-card" style="max-width:620px;height:auto;max-height:84vh;">
+      <div class="preview-modal-head">
+        <strong>Editor Video Lokal (FFmpeg)</strong>
+        <button type="button" id="btn-video-close" class="icon-btn" title="Tutup">✕</button>
+      </div>
+      <div style="padding:14px;display:flex;flex-direction:column;gap:10px;overflow-y:auto;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <span id="video-ffmpeg-status" class="muted" style="font-size:12.5px;">Memeriksa FFmpeg...</span>
+          <button type="button" id="btn-install-ffmpeg" class="btn-secondary hidden">Pasang FFmpeg Otomatis</button>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <select id="video-file-select" class="pill-select" style="flex:1;min-width:180px;"></select>
+          <select id="video-action-select" class="pill-select" style="flex:1;min-width:190px;">
+            <option value="trim">Potong klip (Start → End)</option>
+            <option value="reels_9_16">Ubah ke vertikal TikTok / Reels (9:16)</option>
+            <option value="compress">Kompres ukuran video (ringan)</option>
+            <option value="extract_mp3">Ambil audio saja (MP3)</option>
+            <option value="auto_jumpcut">Potong otomatis bagian hening</option>
+            <option value="speed">Ubah kecepatan (1.5x)</option>
+            <option value="to_gif">Konversi potongan ke GIF</option>
+            <option value="mute">Hapus suara video</option>
+            <option value="concat">Gabungkan semua video di folder</option>
+          </select>
+        </div>
+        <div id="video-time-row" style="display:flex;gap:8px;flex-wrap:wrap;">
+          <input id="video-start" type="text" placeholder="Mulai (misal: 00:05)" style="flex:1;" />
+          <input id="video-end" type="text" placeholder="Selesai (misal: 00:25)" style="flex:1;" />
+          <input id="video-speed" type="number" step="0.25" min="0.5" max="2.0" value="1.5" placeholder="Kecepatan" style="width:110px;" title="Kecepatan (0.5 - 2.0)" />
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button type="button" id="btn-video-run" class="btn-primary">Proses Video</button>
+          <span id="video-result-status" class="muted" style="font-size:12.5px;"></span>
+        </div>
       </div>
     </div>
   </div>

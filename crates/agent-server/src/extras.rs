@@ -151,9 +151,23 @@ fn strip_xml_tags(xml: &str) -> String {
         .replace("&apos;", "'")
 }
 
-/// Lightweight pure-Rust PDF text extractor: decompresses FlateDecode streams via `flate2`
-/// and extracts literal text operators `(...) Tj` / `[...] TJ`.
+/// Battle-tested pure-Rust PDF text extractor: tries `pdf-extract` (supports CIDFont, ToUnicode
+/// CMap, UTF-16, Word/Canva/Google Docs exports) inside `catch_unwind`, with `flate2` fallback.
 fn extract_pdf_text(bytes: &[u8]) -> Result<String> {
+    // 1. Primary: full PDF parser via `pdf-extract` (safe against panics on malformed PDFs)
+    if let Ok(Ok(extracted)) = std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem(bytes)) {
+        let cleaned = extracted
+            .lines()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if cleaned.chars().count() >= 20 {
+            return Ok(cleaned.chars().take(24_000).collect());
+        }
+    }
+
+    // 2. Fallback: lightweight FlateDecode stream operator scanner
     let mut out = String::new();
     let mut pos = 0usize;
 

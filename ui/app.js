@@ -2064,6 +2064,14 @@ function bindSpotlightAndBatch() {
     $("plus-menu")?.classList.add("hidden");
     $("batch-modal")?.classList.remove("hidden");
   });
+  $("btn-video-modal")?.addEventListener("click", () => {
+    $("plus-menu")?.classList.add("hidden");
+    $("video-modal")?.classList.remove("hidden");
+    loadVideoStatus();
+  });
+  $("btn-video-close")?.addEventListener("click", () => $("video-modal")?.classList.add("hidden"));
+  $("btn-install-ffmpeg")?.addEventListener("click", installFfmpegAuto);
+  $("btn-video-run")?.addEventListener("click", runVideoEditFromModal);
   $("btn-batch-close")?.addEventListener("click", () => $("batch-modal")?.classList.add("hidden"));
 
   $("btn-batch-preview")?.addEventListener("click", async () => {
@@ -2126,8 +2134,97 @@ function bindSpotlightAndBatch() {
     if (e.key === "Escape") {
       openSpotlight(false);
       $("batch-modal")?.classList.add("hidden");
+      $("video-modal")?.classList.add("hidden");
     }
   });
+}
+
+async function loadVideoStatus() {
+  const st = $("video-ffmpeg-status");
+  const btnInst = $("btn-install-ffmpeg");
+  const sel = $("video-file-select");
+  if (!st || !sel) return;
+  try {
+    const res = await fetch("/api/video/status");
+    const d = await res.json();
+    if (d.ffmpeg_installed) {
+      st.textContent = "FFmpeg siap digunakan.";
+      btnInst?.classList.add("hidden");
+    } else {
+      st.textContent = "FFmpeg belum terpasang di PC ini.";
+      btnInst?.classList.remove("hidden");
+    }
+    sel.innerHTML = "";
+    const vids = d.workspace_videos || [];
+    if (!vids.length) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "Belum ada file video di folder aktif";
+      sel.appendChild(opt);
+    } else {
+      for (const v of vids) {
+        const opt = document.createElement("option");
+        opt.value = v;
+        opt.textContent = v;
+        sel.appendChild(opt);
+      }
+    }
+  } catch (err) {
+    st.textContent = `Gagal cek FFmpeg: ${err.message}`;
+  }
+}
+
+async function installFfmpegAuto() {
+  const st = $("video-ffmpeg-status");
+  const btn = $("btn-install-ffmpeg");
+  if (btn) btn.disabled = true;
+  if (st) st.textContent = "Memasang FFmpeg otomatis (mohon tunggu 30-60 detik)...";
+  try {
+    const res = await fetch("/api/video/install-ffmpeg", { method: "POST" });
+    if (!res.ok) throw new Error(await res.text());
+    const d = await res.json();
+    if (st) st.textContent = d.message || "FFmpeg berhasil dipasang!";
+    await loadVideoStatus();
+  } catch (err) {
+    if (st) st.textContent = `Gagal pasang FFmpeg: ${err.message}`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function runVideoEditFromModal() {
+  const st = $("video-result-status");
+  const btn = $("btn-video-run");
+  const action = $("video-action-select")?.value || "trim";
+  const inputFile = $("video-file-select")?.value || "";
+  if (action !== "concat" && !inputFile) {
+    if (st) st.textContent = "Pilih folder yang berisi file video (.mp4/.mov/.mkv) terlebih dahulu.";
+    return;
+  }
+  if (btn) btn.disabled = true;
+  if (st) st.textContent = "Memproses video dengan FFmpeg...";
+  try {
+    const res = await fetch("/api/video/edit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action,
+        input_file: inputFile,
+        start: $("video-start")?.value.trim() || null,
+        end: $("video-end")?.value.trim() || null,
+        speed: parseFloat($("video-speed")?.value || "1.5")
+      })
+    });
+    if (!res.ok) throw new Error(await res.text());
+    const d = await res.json();
+    const kb = Math.max(1, Math.round((d.bytes || 0) / 1024));
+    if (st) st.textContent = `Selesai! Disimpan ke ${d.output_file} (${kb} KB).`;
+    await loadVideoStatus();
+  } catch (err) {
+    if (st) st.textContent = `Gagal: ${err.message}`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function exportFullChatMarkdown(uploadToDrive = false) {

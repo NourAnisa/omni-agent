@@ -68,6 +68,7 @@ impl ToolRegistry {
         reg.register(Box::new(FetchUrlTool));
         reg.register(Box::new(WebSearchTool));
         reg.register(Box::new(RunPythonDataTool));
+        reg.register(Box::new(EditVideoTool));
         reg
     }
 
@@ -1021,6 +1022,114 @@ impl Tool for RunPythonDataTool {
 
         let _ = fs::remove_dir_all(&work_dir);
         Ok(result_text)
+    }
+}
+
+/// 13. Local AI Video Editor Tool (FFmpeg) — lets the AI trim, convert to 9:16 Reels, compress,
+/// extract MP3, mute, change speed, make GIF, or auto-jumpcut videos inside the active workspace.
+struct EditVideoTool;
+
+#[async_trait]
+impl Tool for EditVideoTool {
+    fn schema(&self) -> ToolSchema {
+        ToolSchema {
+            name: "edit_video".into(),
+            description: "Edit a video file inside the active workspace using local FFmpeg. Supports actions: trim, reels_9_16, compress, extract_mp3, mute, speed, to_gif, auto_jumpcut.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["trim", "reels_9_16", "compress", "extract_mp3", "mute", "speed", "to_gif", "auto_jumpcut"] },
+                    "input_file": { "type": "string", "description": "Relative filename of the video in workspace (e.g. promo.mp4)" },
+                    "start": { "type": "string", "description": "Optional start time for trim/to_gif (e.g. 00:05)" },
+                    "end": { "type": "string", "description": "Optional end time for trim/to_gif (e.g. 00:25)" },
+                    "speed": { "type": "number", "description": "Optional playback speed multiplier (0.5 to 2.0) for speed action" }
+                },
+                "required": ["action", "input_file"]
+            }),
+        }
+    }
+
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String> {
+        let action = args["action"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing 'action'"))?;
+        let input_file = args["input_file"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing 'input_file'"))?;
+
+        let rel_p = Path::new(input_file);
+        for c in rel_p.components() {
+            match c {
+                std::path::Component::ParentDir
+                | std::path::Component::RootDir
+                | std::path::Component::Prefix(_) => {
+                    return Err(anyhow!("Path video tidak diizinkan (traversal): {input_file}"));
+                }
+                _ => {}
+            }
+        }
+        let in_path = ctx.workspace_dir.join(rel_p);
+        if !in_path.is_file() {
+            return Err(anyhow!("File video tidak ditemukan: {input_file}"));
+        }
+
+        let ffmpeg = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+        let stem = in_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("video");
+        let ext = match action {
+            "extract_mp3" => "mp3",
+            "to_gif" => "gif",
+            _ => "mp4",
+        };
+        let out_name = format!("{stem}_{action}.{ext}");
+        let out_path = ctx.workspace_dir.join(&out_name);
+
+        let mut ff_args: Vec<String> = vec!["-y".into()];
+        if let Some(s) = args["start"].as_str().filter(|s| !s.trim().is_empty()) {
+            let clean: String = s.chars().filter(|c| c.is_ascii_digit() || *c == ':' || *c == '.').collect();
+            if !clean.is_empty() {
+                ff_args.extend(["-ss".into(), clean]);
+            }
+        }
+        ff_args.extend(["-i".into(), in_path.to_string_lossy().to_string()]);
+        if let Some(e) = args["end"].as_str().filter(|s| !s.trim().is_empty()) {
+            let clean: String = e.chars().filter(|c| c.is_ascii_digit() || *c == ':' || *c == '.').collect();
+            if !clean.is_empty() {
+                ff_args.extend(["-to".into(), clean]);
+            }
+        }
+
+        match action {
+            "trim" => ff_args.extend(["-c:v".into(), "libx264".into(), "-preset".into(), "veryfast".into(), "-c:a".into(), "aac".into()]),
+            "reels_9_16" => ff_args.extend(["-vf".into(), "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920".into(), "-c:v".into(), "libx264".into(), "-preset".into(), "veryfast".into(), "-c:a".into(), "aac".into()]),
+            "compress" => ff_args.extend(["-c:v".into(), "libx264".into(), "-preset".into(), "veryfast".into(), "-crf".into(), "28".into(), "-c:a".into(), "aac".into(), "-b:a".into(), "128k".into()]),
+            "extract_mp3" => ff_args.extend(["-vn".into(), "-acodec".into(), "libmp3lame".into(), "-q:a".into(), "2".into()]),
+            "mute" => ff_args.extend(["-c:v".into(), "copy".into(), "-an".into()]),
+            "speed" => {
+                let spd = args["speed"].as_f64().unwrap_or(1.5).clamp(0.5, 2.0);
+                let vpts = 1.0 / spd;
+                ff_args.extend(["-filter_complex".into(), format!("[0:v]setpts={vpts:.3}*PTS[v];[0:a]atempo={spd:.2}[a]"), "-map".into(), "[v]".into(), "-map".into(), "[a]".into(), "-c:v".into(), "libx264".into(), "-preset".into(), "veryfast".into()]);
+            }
+            "to_gif" => ff_args.extend(["-vf".into(), "fps=12,scale=480:-1:flags=lanczos".into()]),
+            "auto_jumpcut" => ff_args.extend(["-af".into(), "silenceremove=stop_periods=-1:stop_duration=0.6:stop_threshold=-35dB".into(), "-c:v".into(), "libx264".into(), "-preset".into(), "veryfast".into(), "-c:a".into(), "aac".into()]),
+            _ => return Err(anyhow!("Aksi video tidak didukung: {action}")),
+        }
+        ff_args.push(out_path.to_string_lossy().to_string());
+
+        let out = tokio::process::Command::new(ffmpeg)
+            .args(&ff_args)
+            .output()
+            .await
+            .map_err(|_| anyhow!("FFmpeg belum terpasang. Buka menu '+' -> Edit video -> klik 'Pasang FFmpeg Otomatis'."))?;
+
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(anyhow!("FFmpeg gagal: {}", err.lines().last().unwrap_or("error")));
+        }
+        let kb = fs::metadata(&out_path).map(|m| m.len() / 1024).unwrap_or(0);
+        Ok(format!("Video berhasil diedit ({action}) dan disimpan ke `{out_name}` ({kb} KB)."))
     }
 }
 

@@ -1,5 +1,6 @@
 mod extras;
 mod gdrive;
+mod video;
 
 use agent_core::swarm::SwarmOrchestrator;
 use agent_core::AgentSession;
@@ -1454,6 +1455,34 @@ async fn gdrive_upload_doc_handler(
     Ok(Json(res))
 }
 
+async fn video_status_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let ws = state.workspace_dir.lock().await.clone();
+    Json(serde_json::to_value(video::get_video_status(&ws)).unwrap_or_default())
+}
+
+async fn video_install_ffmpeg_handler() -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let msg = tokio::task::spawn_blocking(video::install_ffmpeg_auto)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({
+        "installed": true,
+        "message": msg
+    })))
+}
+
+async fn video_edit_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<video::VideoEditRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let ws = state.workspace_dir.lock().await.clone();
+    let res = tokio::task::spawn_blocking(move || video::run_video_edit(&ws, &req))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(res))
+}
+
 #[derive(Debug, Deserialize)]
 struct BatchPreviewReq {
     mode: String,
@@ -1809,6 +1838,9 @@ pub async fn build_router(
         .route("/api/gdrive/upload-doc", post(gdrive_upload_doc_handler))
         .route("/api/batch/preview", post(batch_preview_handler))
         .route("/api/batch/execute", post(batch_execute_handler))
+        .route("/api/video/status", get(video_status_handler))
+        .route("/api/video/install-ffmpeg", post(video_install_ffmpeg_handler))
+        .route("/api/video/edit", post(video_edit_handler))
         .route("/api/feedback", post(feedback_handler))
         .route("/api/lan-info", get(lan_info_handler))
         .route("/api/update-check", get(update_check_handler))
