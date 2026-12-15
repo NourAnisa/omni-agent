@@ -455,10 +455,27 @@ fn open_unix_window(url: &str) {
     let app_arg = format!("--app={url}");
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("open")
-            .args(["-na", "Google Chrome", "--args", &app_arg])
-            .spawn()
-            .or_else(|_| std::process::Command::new("open").arg(url).spawn());
+        // `open -na` fails asynchronously: spawn() succeeds even when the app is missing, so
+        // check the exit status and try the Chromium-family apps actually installed.
+        for name in [
+            "Google Chrome",
+            "Thorium",
+            "Brave Browser",
+            "Microsoft Edge",
+            "Chromium",
+        ] {
+            let ok = std::process::Command::new("open")
+                .args(["-na", name, "--args", &app_arg])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            if ok {
+                // LaunchServices may place the new app window on a background Space; bring it forward.
+                let _ = std::process::Command::new("open").args(["-a", name]).status();
+                return;
+            }
+        }
+        let _ = std::process::Command::new("open").arg(url).spawn();
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -555,6 +572,13 @@ fn main() -> Result<()> {
     let workspace_dir = args
         .workspace
         .unwrap_or(std::env::current_dir().context("failed to get cwd")?);
+    // A Finder-launched .app bundle starts with cwd "/"; never make the whole filesystem the
+    // workspace (it would turn the path-traversal guard into a no-op).
+    let workspace_dir = if workspace_dir.parent().is_none() {
+        dirs::home_dir().unwrap_or(workspace_dir)
+    } else {
+        workspace_dir
+    };
 
     #[cfg(target_os = "windows")]
     try_autostart_local_bansos(&workspace_dir);
