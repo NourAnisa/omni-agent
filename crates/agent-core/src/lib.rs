@@ -485,7 +485,7 @@ impl AgentSession {
             .ctx
             .memory
             .append_transcript(&self.session_id, &ChatMessage::user(&raw_input));
-        self.messages.push(ChatMessage::user(enriched_input));
+        self.messages.push(ChatMessage::user(&enriched_input));
         self.compress_long_chat_if_needed().await;
 
         // 2. Smart Auto-Intent Routing when using Auto Combo (no manual model override)
@@ -523,9 +523,9 @@ impl AgentSession {
                 if self.council_mode && !final_reply.trim().is_empty() {
                     let council_prompt = vec![
                         ChatMessage::system(
-                            "You are an expert AI advisor participating in a 3-model Council. Give a clear, accurate, concise answer in the user's language.",
+                            "You are an expert AI advisor participating in a 3-model Council. Use the fetched context directly and give a clear, insightful, direct answer in the user's language. NEVER say 'I will check' or mention internal steps.",
                         ),
-                        ChatMessage::user(raw_input.clone()),
+                        ChatMessage::user(enriched_input.clone()),
                     ];
                     let (r1, r2) = tokio::join!(
                         self.router.complete_with_override(
@@ -597,10 +597,10 @@ impl AgentSession {
                     // 3b. Optional Deep-Think ("🧠 Pintar+") 2-Pass Self-Critique & Synthesis
                     let refine_messages = vec![
                         ChatMessage::system(
-                            "You are Omni Agent's Deep-Think Verifier. Review the user's request and the draft answer below. Fix any factual errors, logic gaps, bugs, or missing nuances, and rewrite it into a sharper, clearer, well-structured final response in the same language as the user. Output ONLY the improved final response.",
+                            "You are Omni Agent's Deep-Think Verifier. Review the user's request (including any already-fetched web/PDF context) and the draft answer below. Rewrite it into a sharper, thorough, direct final answer in the user's language. Output ONLY the final answer directly to the user — NEVER mention 'the draft', NEVER output internal reasoning, and NEVER say 'I will check' or 'let me fetch'.",
                         ),
                         ChatMessage::user(format!(
-                            "User request:\n{raw_input}\n\nDraft answer:\n{final_reply}"
+                            "User request & context:\n{enriched_input}\n\nDraft answer:\n{final_reply}"
                         )),
                     ];
                     if let Ok(refined) = self

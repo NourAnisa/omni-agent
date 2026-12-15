@@ -346,18 +346,9 @@ impl ModelRouter {
             .next()
             .ok_or_else(|| anyhow!("empty choices from {provider_name}/{model_id}"))?;
 
-        let mut raw_content = choice.message.content.unwrap_or_default();
-        if raw_content.trim().is_empty() {
-            if let Some(rc) = choice
-                .message
-                .reasoning_content
-                .or(choice.message.reasoning)
-            {
-                if !rc.trim().is_empty() {
-                    raw_content = rc;
-                }
-            }
-        }
+        // Never leak private internal `reasoning_content` monologue as the user-facing answer.
+        // If `content` is empty and there are no tool calls, fail over immediately to a clean model!
+        let raw_content = choice.message.content.unwrap_or_default();
         let mut parsed_calls: Vec<ToolCall> = Vec::new();
 
         if let Some(native_calls) = choice.message.tool_calls {

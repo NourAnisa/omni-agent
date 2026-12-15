@@ -823,12 +823,92 @@ pub fn is_blocked_ssrf_url(url: &str) -> bool {
     false
 }
 
+fn remove_html_block(html: &str, open_tag: &str, close_tag: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len());
+    let mut pos = 0usize;
+    while let Some(start_rel) = lower[pos..].find(open_tag) {
+        let start = pos + start_rel;
+        out.push_str(&html[pos..start]);
+        if let Some(end_rel) = lower[start..].find(close_tag) {
+            pos = start + end_rel + close_tag.len();
+        } else {
+            pos = html.len();
+            break;
+        }
+    }
+    if pos < html.len() {
+        out.push_str(&html[pos..]);
+    }
+    out
+}
+
+fn extract_html_tag_inner(html: &str, open_tag: &str, close_tag: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let start = lower.find(open_tag)?;
+    let gt = lower[start..].find('>')? + start + 1;
+    let end = lower[gt..].find(close_tag)? + gt;
+    let inner = html[gt..end].trim();
+    if inner.is_empty() {
+        None
+    } else {
+        Some(inner.to_string())
+    }
+}
+
+fn extract_meta_description(html: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let mut pos = 0usize;
+    while let Some(rel) = lower[pos..].find("<meta") {
+        let start = pos + rel;
+        let end = lower[start..].find('>')? + start + 1;
+        let tag_l = &lower[start..end];
+        let tag_orig = &html[start..end];
+        if tag_l.contains("name=\"description\"")
+            || tag_l.contains("name='description'")
+            || tag_l.contains("property=\"og:description\"")
+        {
+            if let Some(cidx) = tag_l.find("content=") {
+                let after = &tag_orig[cidx + 8..];
+                let quote = after.chars().next()?;
+                if quote == '"' || quote == '\'' {
+                    if let Some(close) = after[1..].find(quote) {
+                        let desc = after[1..1 + close].trim();
+                        if !desc.is_empty() {
+                            return Some(desc.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        pos = end;
+    }
+    None
+}
+
 fn strip_html_to_text(html: &str) -> String {
-    let mut out = String::with_capacity(html.len().min(16384));
+    let title = extract_html_tag_inner(html, "<title", "</title>");
+    let meta_desc = extract_meta_description(html);
+
+    // Strip non-visible blocks completely so JS/CSS/Analytics never pollute the AI context!
+    let mut cleaned = remove_html_block(html, "<script", "</script>");
+    cleaned = remove_html_block(&cleaned, "<style", "</style>");
+    cleaned = remove_html_block(&cleaned, "<noscript", "</noscript>");
+    cleaned = remove_html_block(&cleaned, "<svg", "</svg>");
+    cleaned = remove_html_block(&cleaned, "<!--", "-->");
+
+    let mut out = String::with_capacity(cleaned.len().min(16384));
+    if let Some(t) = title {
+        out.push_str(&format!("Title: {t}\n"));
+    }
+    if let Some(d) = meta_desc {
+        out.push_str(&format!("Description: {d}\n\n"));
+    }
+
     let mut in_tag = false;
     let mut last_space = false;
 
-    for ch in html.chars() {
+    for ch in cleaned.chars() {
         match ch {
             '<' => in_tag = true,
             '>' => {
@@ -852,7 +932,15 @@ fn strip_html_to_text(html: &str) -> String {
             _ => {}
         }
     }
-    out.trim().to_string()
+
+    out.replace("&amp;", "&")
+        .replace("&nbsp;", " ")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .trim()
+        .to_string()
 }
 
 /// Extracts the best available caption track URL from YouTube's watch page HTML (`captionTracks` JSON).
