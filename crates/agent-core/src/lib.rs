@@ -874,6 +874,8 @@ fn needs_agent_tools(input: &str) -> bool {
         "chart", "edit video", "potong video", ".mp4", ".mov", ".mkv", "kompres video",
         "reels", "tiktok", "watermark", "jumpcut", "refactor", "perbaiki bug", "fix bug",
         "compile", "build", "create file", "write file", "run command", "ls ", "dir ",
+        "browser", "buka web", "buka situs", "klik", "isi form", "scroll",
+        "screenshot web", "kendalikan", "cek tampilan", "chrome", "edge", "open browser",
     ];
     TOOL_HINTS.iter().any(|k| low.contains(k))
 }

@@ -21,6 +21,7 @@ agent-gateway = { path = "../agent-gateway" }
 agent-proto = { path = "../agent-proto" }
 agent-sandbox = { path = "../agent-sandbox" }
 agent-scheduler = { path = "../agent-scheduler" }
+agent-tools = { path = "../agent-tools" }
 anyhow.workspace = true
 axum.workspace = true
 base64 = "0.22"
