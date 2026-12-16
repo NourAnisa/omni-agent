@@ -1,11 +1,11 @@
 PackageIdentifier: NourAnisa.OmniAgent
-PackageVersion: 2.2.1
+PackageVersion: 2.3.0
 InstallerType: inno
 Scope: user
 UpgradeBehavior: install
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/NourAnisa/omni-agent/releases/download/v2.2.1/OmniAgent-Setup-2.2.1.exe
-    InstallerSha256: 23092103E176EDF39F6B97B0A7A0919B063D892DB70C876A2E5CD5C63242184C
+    InstallerUrl: https://github.com/NourAnisa/omni-agent/releases/download/v2.3.0/OmniAgent-Setup-2.3.0.exe
+    InstallerSha256: 8B6F3D66FD0F529B63AC21D9F580E9C96A0344E08C1408098E87DC6F77446CE6
 ManifestType: installer
 ManifestVersion: 1.6.0

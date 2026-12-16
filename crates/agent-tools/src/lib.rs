@@ -1,3 +1,5 @@
+pub mod browser;
+
 use agent_memory::MemoryStore;
 use agent_proto::{Artifact, ArtifactKind, SecurityConfig, ToolSchema};
 use agent_sandbox::{LocalWorkspace, WorkspaceSandbox};
@@ -69,6 +71,7 @@ impl ToolRegistry {
         reg.register(Box::new(WebSearchTool));
         reg.register(Box::new(RunPythonDataTool));
         reg.register(Box::new(EditVideoTool));
+        reg.register(Box::new(BrowserControlTool));
         reg
     }
 
@@ -1218,6 +1221,56 @@ impl Tool for EditVideoTool {
         }
         let kb = fs::metadata(&out_path).map(|m| m.len() / 1024).unwrap_or(0);
         Ok(format!("Video berhasil diedit ({action}) dan disimpan ke `{out_name}` ({kb} KB)."))
+    }
+}
+
+/// 14. Native Browser Control Tool (Chrome DevTools Protocol / CDP).
+/// Drives the user's installed Edge/Chrome/Brave in an isolated profile without external downloads.
+struct BrowserControlTool;
+
+#[async_trait]
+impl Tool for BrowserControlTool {
+    fn schema(&self) -> ToolSchema {
+        ToolSchema {
+            name: "browser_control".into(),
+            description: "Control a real Chrome/Edge browser via native CDP to open websites (including JS/SPA pages), read rendered DOM text & interactive elements, click buttons/links, type into forms, scroll, take screenshots, or close the automation browser.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["open", "read", "click", "type", "scroll", "screenshot", "close"],
+                        "description": "Browser action to perform"
+                    },
+                    "url": {
+                        "type": "string",
+                        "description": "URL to open (required for action='open')"
+                    },
+                    "selector": {
+                        "type": "string",
+                        "description": "Optional CSS selector for 'click' or 'type'"
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "Button/link text for 'click', or text to enter for 'type'"
+                    },
+                    "submit": {
+                        "type": "boolean",
+                        "description": "If true on 'type', press Enter / submit form"
+                    },
+                    "direction": {
+                        "type": "string",
+                        "enum": ["down", "up", "top", "bottom"],
+                        "description": "Scroll direction for action='scroll'"
+                    }
+                },
+                "required": ["action"]
+            }),
+        }
+    }
+
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String> {
+        browser::execute_browser_action(&ctx.workspace_dir, &args).await
     }
 }
 
