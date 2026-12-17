@@ -864,20 +864,19 @@ fn needs_live_web_search(text: &str) -> bool {
 
 /// Smart Auto-Intent Classifier: automatically picks Coding, Reasoning, or Fast role
 /// when the user uses Auto Combo without manually pinning a model.
-/// Returns true only when the user's request genuinely needs local workspace/shell/video/python tools.
+/// Returns true for all actionable, coding, project, URL, browser, file, or capability requests;
+/// only skips tool schemas for ultra-short casual greetings so the agent NEVER loses its local tools.
 fn needs_agent_tools(input: &str) -> bool {
-    let low = input.to_ascii_lowercase();
-    const TOOL_HINTS: &[&str] = &[
-        "buat file", "tulis file", "edit file", "hapus file", "ubah file", "baca file",
-        "folder", "direktori", "terminal", "jalankan perintah", "shell", "powershell",
-        "git ", "cargo ", "npm ", "pip ", "python", "hitung", "statistik", "grafik",
-        "chart", "edit video", "potong video", ".mp4", ".mov", ".mkv", "kompres video",
-        "reels", "tiktok", "watermark", "jumpcut", "refactor", "perbaiki bug", "fix bug",
-        "compile", "build", "create file", "write file", "run command", "ls ", "dir ",
-        "browser", "buka web", "buka situs", "klik", "isi form", "scroll",
-        "screenshot web", "kendalikan", "cek tampilan", "chrome", "edge", "open browser",
+    let low = input.trim().to_ascii_lowercase();
+    const CASUAL_ONLY: &[&str] = &[
+        "halo", "hai", "hi", "hello", "pagi", "siang", "sore", "malam",
+        "selamat pagi", "selamat siang", "selamat sore", "selamat malam",
+        "terima kasih", "makasih", "thanks", "thank you", "oke", "ok", "siap", "tes", "test", "ping",
     ];
-    TOOL_HINTS.iter().any(|k| low.contains(k))
+    if low.len() <= 24 && CASUAL_ONLY.iter().any(|g| low == *g || low.starts_with(&format!("{g} "))) {
+        return false;
+    }
+    true
 }
 
 fn classify_intent_role(text: &str, fallback: ModelRole) -> ModelRole {

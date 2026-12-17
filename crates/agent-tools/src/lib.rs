@@ -1239,8 +1239,8 @@ impl Tool for BrowserControlTool {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["open", "read", "click", "type", "scroll", "screenshot", "close"],
-                        "description": "Browser action to perform"
+                        "enum": ["open", "read", "click", "type", "scroll", "screenshot", "status", "close"],
+                        "description": "Browser action to perform (auto-uses Lightpanda Turbo on port 9222 when running, and falls back to Edge/Chrome for screenshots)"
                     },
                     "url": {
                         "type": "string",

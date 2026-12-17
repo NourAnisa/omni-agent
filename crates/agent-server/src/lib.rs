@@ -1576,6 +1576,10 @@ async fn video_edit_handler(
     Ok(Json(res))
 }
 
+async fn browser_status_handler() -> Json<serde_json::Value> {
+    Json(agent_tools::browser::browser_engine_status().await)
+}
+
 async fn browser_action_handler(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<serde_json::Value>,
@@ -1945,6 +1949,7 @@ pub async fn build_router(
         .route("/api/video/status", get(video_status_handler))
         .route("/api/video/install-ffmpeg", post(video_install_ffmpeg_handler))
         .route("/api/video/edit", post(video_edit_handler))
+        .route("/api/browser/status", get(browser_status_handler))
         .route("/api/browser/action", post(browser_action_handler))
         .route("/api/feedback", post(feedback_handler))
         .route("/api/lan-info", get(lan_info_handler))

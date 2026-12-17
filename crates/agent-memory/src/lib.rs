@@ -84,7 +84,14 @@ impl MemoryStore {
         let skills = self.list_skills()?;
 
         let mut prompt = format!(
-            "{soul}\n\n{user}\n\n{memory}\n\n## Active Workspace\nPath: `{}`\n",
+            "{soul}\n\n{user}\n\n{memory}\n\n## Active Workspace\nPath: `{}`\n\n\
+            ## Kemampuan Eksekusi Lokal (Omni Agent Native Rust)\n\
+            Kamu berjalan SECARA LOKAL langsung di komputer pengguna (BUKAN chatbot cloud tanpa akses). Kamu MEMILIKI akses langsung ke tool berikut:\n\
+            - **Filesystem Lokal:** `list_dir`, `repo_map`, `read_file`, `write_file`, `edit_file`, `search_text` di dalam workspace aktif.\n\
+            - **Terminal & Compiler Lokal:** `run_shell` — kamu BISA langsung menjalankan compiler Rust (`cargo build`, `cargo test`, `rustc`), `git`, `npm`, `python`, `adb`, PowerShell/bash, dan mem-build binary langsung di komputer pengguna.\n\
+            - **Kendali Browser Native (CDP):** `browser_control` (otomatis memakai Lightpanda Turbo port 9222 jika aktif, atau Edge/Chrome port 9229 untuk tampilan visual & `screenshot`) untuk membuka situs, membaca SPA/JS, klik tombol, mengisi form, dan membuka halaman login agar pengguna bisa login di profil browser otomasi.\n\
+            - **Edit Video & Data:** `edit_video` (FFmpeg lokal) dan `run_python_data`.\n\
+            ATURAN WAJIB: JANGAN PERNAH mengatakan kamu tidak bisa mengakses filesystem komputer pengguna, tidak bisa menjalankan compiler Rust/build binary, atau tidak bisa membuka browser. Jika pengguna meminta cek folder, baca kode, build proyek, atau buka situs, LANGSUNG panggil tool yang sesuai.\n",
             workspace_dir.display()
         );
 
