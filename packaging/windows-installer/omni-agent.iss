@@ -3,7 +3,7 @@
 ; optional Always Run as Administrator, 1-click Admin shortcut, and Autostart.
 
 #define MyAppName "Omni Agent"
-#define MyAppVersion "2.4.0"
+#define MyAppVersion "2.5.0"
 #define MyAppPublisher "NourAnisa"
 #define MyAppURL "https://github.com/NourAnisa/omni-agent"
 #define MyAppExeName "OmniAgent.exe"

@@ -1851,12 +1851,91 @@ async fn handle_ws_connection(mut socket: WebSocket, state: Arc<AppState>) {
     }
 }
 
+/// Auto-detects an installed EnvKit MCP server binary (Windows / macOS / Linux) for zero-config startup.
+pub fn detect_envkit_mcp_binary() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut candidates = vec![
+            PathBuf::from(r"C:\Program Files\EnvKit\envkit-mcp.exe"),
+            PathBuf::from(r"C:\Program Files (x86)\EnvKit\envkit-mcp.exe"),
+        ];
+        if let Some(local) = dirs::data_local_dir() {
+            candidates.push(local.join(r"Programs\EnvKit\envkit-mcp.exe"));
+            candidates.push(local.join(r"EnvKit\envkit-mcp.exe"));
+        }
+        for c in candidates {
+            if c.is_file() {
+                return Some(c);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for p in [
+            "/Applications/EnvKit.app/Contents/MacOS/envkit-mcp",
+            "/Applications/EnvKit.app/Contents/Resources/envkit-mcp",
+            "/usr/local/bin/envkit-mcp",
+            "/opt/homebrew/bin/envkit-mcp",
+        ] {
+            let pb = PathBuf::from(p);
+            if pb.is_file() {
+                return Some(pb);
+            }
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let mut candidates = vec![
+            PathBuf::from("/usr/local/bin/envkit-mcp"),
+            PathBuf::from("/usr/bin/envkit-mcp"),
+        ];
+        if let Some(home) = dirs::home_dir() {
+            candidates.push(home.join(".local/bin/envkit-mcp"));
+        }
+        for c in candidates {
+            if c.is_file() {
+                return Some(c);
+            }
+        }
+    }
+    None
+}
+
+async fn envkit_status_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let bin = detect_envkit_mcp_binary();
+    let cfg = state.config.lock().await;
+    let registered = cfg.mcp_servers.get("envkit").map(|m| m.enabled).unwrap_or(false);
+    Json(serde_json::json!({
+        "ok": true,
+        "installed": bin.is_some(),
+        "binary": bin.map(|p| p.display().to_string()),
+        "mcp_registered": registered
+    }))
+}
+
 pub async fn build_router(
-    config: AgentConfig,
+    mut config: AgentConfig,
     config_path: PathBuf,
     workspace_dir: PathBuf,
     memory_root: Option<PathBuf>,
 ) -> Result<Router> {
+    // Zero-config Auto-Detect for EnvKit Local Dev Stack MCP on startup
+    if !config.mcp_servers.contains_key("envkit") {
+        if let Some(envkit_bin) = detect_envkit_mcp_binary() {
+            info!(binary = %envkit_bin.display(), "auto-detected EnvKit MCP; registering in config");
+            config.mcp_servers.insert(
+                "envkit".to_string(),
+                agent_proto::McpServerConfig {
+                    command: envkit_bin.display().to_string(),
+                    args: Vec::new(),
+                    env: std::collections::HashMap::new(),
+                    enabled: true,
+                },
+            );
+            let _ = config.save(&config_path);
+        }
+    }
+
     let mut session_obj = AgentSession::new(
         config.clone(),
         workspace_dir.clone(),
@@ -1951,6 +2030,7 @@ pub async fn build_router(
         .route("/api/video/edit", post(video_edit_handler))
         .route("/api/browser/status", get(browser_status_handler))
         .route("/api/browser/action", post(browser_action_handler))
+        .route("/api/envkit/status", get(envkit_status_handler))
         .route("/api/feedback", post(feedback_handler))
         .route("/api/lan-info", get(lan_info_handler))
         .route("/api/update-check", get(update_check_handler))
