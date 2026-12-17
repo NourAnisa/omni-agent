@@ -316,7 +316,17 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
         let Some(p) = cfg.providers.get(name) else {
             continue;
         };
-        let url = format!("{}/models", p.base_url.trim_end_matches('/'));
+        let trimmed_base = p.base_url.trim_end_matches('/');
+        let has_ver = trimmed_base.ends_with("/v1")
+            || trimmed_base.ends_with("/v2")
+            || trimmed_base.ends_with("/v3")
+            || trimmed_base.ends_with("/v4")
+            || trimmed_base.ends_with("/v1beta");
+        let url = if has_ver {
+            format!("{trimmed_base}/models")
+        } else {
+            format!("{trimmed_base}/v1/models")
+        };
         let key_lower = p.api_key.trim().to_ascii_lowercase();
         let is_keyless = key_lower.is_empty()
             || matches!(
@@ -417,6 +427,8 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
 
     let score_for = |spec: &str| -> i64 {
         let low = spec.to_ascii_lowercase();
+        // Strongly prefer localhost providers (local_bansos / local_9router) over remote relays
+        let local_bonus: i64 = if low.starts_with("local_") { 180 } else { 0 };
         // Prioritize verified fast, high-intelligence 27B-120B flagship models first!
         let smart_bonus: i64 = if low.contains("gpt-oss-120b") {
             420
@@ -428,12 +440,12 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
             360
         } else if low.contains("qwen2.5-vl-72b") {
             340
+        } else if low.contains("kilo-auto") {
+            310
+        } else if low.contains("mimo") {
+            290
         } else if low.contains("deepseek") {
             240
-        } else if low.contains("mimo") {
-            200
-        } else if low.contains("kilo-auto") {
-            160
         } else if low.contains("flash") {
             60
         } else {
@@ -445,13 +457,15 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
             let avg_ms = entry["avg_ms"].as_i64().unwrap_or(2000);
             let total = (ok + fail).max(1);
             let rate = (ok * 100) / total;
-            rate * 10 - (fail * 60) - (avg_ms / 150) + smart_bonus
+            rate * 10 - (fail * 80) - (avg_ms / 150) + smart_bonus + local_bonus
         } else {
-            500 + smart_bonus
+            500 + smart_bonus + local_bonus
         }
     };
 
-    // Automatically build Smart Combos from live/online models ranked by flagship intelligence & speed
+    // Automatically build Smart Combos from live/online models ranked by flagship intelligence & speed,
+    // ensuring Wave 1 (top 3 raced in parallel) always mixes diverse upstream families (e.g. OVH + Kilo + Mimo)
+    // so a single upstream 429 rate-limit NEVER causes all 3 racers to fail together!
     let pick_combo = |keywords: &[&str]| -> Vec<String> {
         let mut matched: Vec<String> = online_specs
             .iter()
@@ -465,8 +479,43 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
             matched = online_specs.clone();
         }
         matched.sort_by(|a, b| score_for(b).cmp(&score_for(a)));
-        matched.truncate(6);
-        matched
+        let family_of = |s: &str| -> &'static str {
+            let l = s.to_ascii_lowercase();
+            if l.contains("/ovh/") {
+                "ovh"
+            } else if l.contains("kilo-auto") {
+                "kilo"
+            } else if l.contains("mimo") {
+                "mimo"
+            } else if l.contains("deepseek") {
+                "deepseek"
+            } else if l.contains("nvidia/") || l.contains("nemotron") {
+                "nvidia"
+            } else {
+                "other"
+            }
+        };
+        let mut diverse: Vec<String> = Vec::with_capacity(6);
+        let mut used_families: std::collections::HashSet<&'static str> =
+            std::collections::HashSet::new();
+        for cand in &matched {
+            if diverse.len() >= 3 {
+                break;
+            }
+            let fam = family_of(cand);
+            if used_families.insert(fam) {
+                diverse.push(cand.clone());
+            }
+        }
+        for cand in &matched {
+            if diverse.len() >= 6 {
+                break;
+            }
+            if !diverse.contains(cand) {
+                diverse.push(cand.clone());
+            }
+        }
+        diverse
     };
 
     let coding_combo = pick_combo(&[
@@ -474,8 +523,9 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
         "qwen3.8",
         "qwen3.6-35b",
         "llama-3_3-70b",
-        "deepseek",
         "kilo-auto",
+        "mimo",
+        "deepseek",
         "codestral",
         "toolcall",
     ]);
@@ -484,6 +534,8 @@ async fn list_models_handler(State(state): State<Arc<AppState>>) -> Json<serde_j
         "qwen3.6-35b",
         "llama-3_3-70b",
         "qwen3.8",
+        "kilo-auto",
+        "mimo",
         "deepseek",
         "reasoning",
         "savant",

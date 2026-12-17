@@ -149,8 +149,8 @@ impl ModelRouter {
 
             let mut set = tokio::task::JoinSet::new();
             for (provider_name, mut cfg, model_id, spec) in chunk.iter().cloned() {
-                if cfg.timeout_secs > 15 {
-                    cfg.timeout_secs = 15;
+                if cfg.timeout_secs > 35 {
+                    cfg.timeout_secs = 35;
                 }
                 let client_clone = self.clone();
                 let msgs_clone = compacted.clone();
@@ -193,7 +193,17 @@ impl ModelRouter {
         messages: &[ChatMessage],
         tools: &[ToolSchema],
     ) -> Result<CompletionResponse> {
-        let url = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
+        let trimmed_base = cfg.base_url.trim_end_matches('/');
+        let has_ver = trimmed_base.ends_with("/v1")
+            || trimmed_base.ends_with("/v2")
+            || trimmed_base.ends_with("/v3")
+            || trimmed_base.ends_with("/v4")
+            || trimmed_base.ends_with("/v1beta");
+        let url = if has_ver {
+            format!("{trimmed_base}/chat/completions")
+        } else {
+            format!("{trimmed_base}/v1/chat/completions")
+        };
         let mut wire_messages: Vec<Value> = Vec::with_capacity(messages.len());
 
         for (i, msg) in messages.iter().enumerate() {
@@ -331,8 +341,8 @@ impl ModelRouter {
                     return Err(anyhow!("HTTP {status} from {provider_name}: {text}"));
                 }
                 Err(err) => {
-                    if attempt < 2 {
-                        tokio::time::sleep(Duration::from_millis(800)).await;
+                    if attempt < 2 && !err.is_timeout() {
+                        tokio::time::sleep(Duration::from_millis(600)).await;
                         continue;
                     }
                     return Err(err).context(format!("request to {provider_name} failed"));
