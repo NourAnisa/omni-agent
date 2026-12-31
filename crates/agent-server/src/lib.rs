@@ -1913,6 +1913,120 @@ async fn envkit_status_handler(State(state): State<Arc<AppState>>) -> Json<serde
     }))
 }
 
+async fn envkit_install_handler(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    // If EnvKit is already installed, just ensure MCP is registered and return immediately!
+    if let Some(bin) = detect_envkit_mcp_binary() {
+        let mut cfg = state.config.lock().await;
+        if !cfg.mcp_servers.contains_key("envkit") {
+            cfg.mcp_servers.insert(
+                "envkit".to_string(),
+                agent_proto::McpServerConfig {
+                    command: bin.display().to_string(),
+                    args: Vec::new(),
+                    env: std::collections::HashMap::new(),
+                    enabled: true,
+                },
+            );
+            let _ = cfg.save(&state.config_path);
+        }
+        return Ok(Json(serde_json::json!({
+            "ok": true,
+            "already_installed": true,
+            "message": format!("EnvKit sudah terpasang dan terhubung otomatis ({})", bin.display())
+        })));
+    }
+
+    // Fetch latest official release from github.com/Env-Kit/envkit-releases
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .user_agent("OmniAgent-EnvKit-Installer")
+        .build()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let rel: serde_json::Value = client
+        .get("https://api.github.com/repos/Env-Kit/envkit-releases/releases/latest")
+        .send()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Gagal menghubungi GitHub EnvKit: {e}")))?
+        .json()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+
+    let assets = rel["assets"].as_array().cloned().unwrap_or_default();
+    let pick_url = assets.iter().find_map(|a| {
+        let name = a["name"].as_str()?.to_ascii_lowercase();
+        let dl = a["browser_download_url"].as_str()?;
+        #[cfg(target_os = "windows")]
+        let matched = name.ends_with(".exe") || name.ends_with(".msi");
+        #[cfg(target_os = "macos")]
+        let matched = name.ends_with(".dmg") || name.ends_with(".pkg");
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let matched = name.ends_with(".appimage") || name.ends_with(".deb");
+        if matched { Some((name, dl.to_string())) } else { None }
+    });
+
+    if let Some((fname, dl_url)) = pick_url {
+        let bytes = client
+            .get(&dl_url)
+            .timeout(std::time::Duration::from_secs(120))
+            .send()
+            .await
+            .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Gagal mengunduh EnvKit: {e}")))?
+            .bytes()
+            .await
+            .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+        let out_path = std::env::temp_dir().join(&fname);
+        std::fs::write(&out_path, &bytes)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        #[cfg(target_os = "windows")]
+        let _ = std::process::Command::new(&out_path).spawn();
+        #[cfg(target_os = "macos")]
+        let _ = std::process::Command::new("open").arg(&out_path).spawn();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let _ = std::process::Command::new("xdg-open").arg(&out_path).spawn();
+
+        Ok(Json(serde_json::json!({
+            "ok": true,
+            "already_installed": false,
+            "file": out_path.display().to_string(),
+            "message": format!("Installer EnvKit ({fname}) berhasil diunduh & dibuka! Setelah selesai install, restart Omni Agent agar EnvKit otomatis terhubung.")
+        })))
+    } else {
+        Ok(Json(serde_json::json!({
+            "ok": false,
+            "release_url": "https://github.com/Env-Kit/envkit-releases/releases/latest",
+            "message": "Installer otomatis untuk OS ini tidak ditemukan; silakan unduh dari github.com/Env-Kit/envkit-releases/releases/latest."
+        })))
+    }
+}
+
+async fn undo_list_handler() -> Json<serde_json::Value> {
+    let items = agent_tools::undo::list_recent_edits(20);
+    Json(serde_json::json!({ "ok": true, "count": items.len(), "items": items }))
+}
+
+#[derive(Debug, Deserialize)]
+struct UndoRequest {
+    #[serde(default = "default_one")]
+    count: usize,
+    #[serde(default)]
+    id: Option<String>,
+}
+
+fn default_one() -> usize {
+    1
+}
+
+async fn undo_execute_handler(
+    Json(req): Json<UndoRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let msg = agent_tools::undo::undo_edits(req.count, req.id.as_deref())
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "ok": true, "message": msg })))
+}
+
 pub async fn build_router(
     mut config: AgentConfig,
     config_path: PathBuf,
@@ -2031,6 +2145,9 @@ pub async fn build_router(
         .route("/api/browser/status", get(browser_status_handler))
         .route("/api/browser/action", post(browser_action_handler))
         .route("/api/envkit/status", get(envkit_status_handler))
+        .route("/api/envkit/install", post(envkit_install_handler))
+        .route("/api/undo/list", get(undo_list_handler))
+        .route("/api/undo", post(undo_execute_handler))
         .route("/api/feedback", post(feedback_handler))
         .route("/api/lan-info", get(lan_info_handler))
         .route("/api/update-check", get(update_check_handler))

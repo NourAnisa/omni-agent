@@ -1,4 +1,5 @@
 pub mod browser;
+pub mod undo;
 
 use agent_memory::MemoryStore;
 use agent_proto::{Artifact, ArtifactKind, SecurityConfig, ToolSchema};
@@ -72,6 +73,8 @@ impl ToolRegistry {
         reg.register(Box::new(RunPythonDataTool));
         reg.register(Box::new(EditVideoTool));
         reg.register(Box::new(BrowserControlTool));
+        reg.register(Box::new(VerifyProjectTool));
+        reg.register(Box::new(UndoEditTool));
         reg
     }
 
@@ -189,11 +192,13 @@ impl Tool for WriteFileTool {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
+        let diff = undo::record_snapshot(&path, "write_file", content);
         fs::write(&path, content)?;
         Ok(format!(
-            "Wrote {} bytes to {}",
+            "Wrote {} bytes to {} [Smart Diff: {} | Undo siap]",
             content.len(),
-            path.display()
+            path.display(),
+            diff
         ))
     }
 }
@@ -244,8 +249,13 @@ impl Tool for EditFileAnchoredTool {
         }
 
         let updated = content.replacen(target, replacement, 1);
+        let diff = undo::record_snapshot(&path, "edit_file", &updated);
         fs::write(&path, updated)?;
-        Ok(format!("Successfully edited {}", path.display()))
+        Ok(format!(
+            "Successfully edited {} [Smart Diff: {} | Undo siap]",
+            path.display(),
+            diff
+        ))
     }
 }
 
@@ -1271,6 +1281,109 @@ impl Tool for BrowserControlTool {
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String> {
         browser::execute_browser_action(&ctx.workspace_dir, &args).await
+    }
+}
+
+/// 15. Auto-Verify & Self-Heal Project Tool — detects Rust/Node/TS/Python/Go/PHP in the active workspace
+/// and runs the fastest syntax/type/build check so the agent can self-heal any error before reporting done.
+struct VerifyProjectTool;
+
+#[async_trait]
+impl Tool for VerifyProjectTool {
+    fn schema(&self) -> ToolSchema {
+        ToolSchema {
+            name: "verify_project".into(),
+            description: "Automatically detect the project type (Rust, Node/TS, Python, Go, PHP) in the active workspace and run a fast compile/syntax check so you can self-heal any errors before finishing.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "subdir": { "type": "string", "description": "Optional relative subdirectory to verify" }
+                }
+            }),
+        }
+    }
+
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String> {
+        let dir = match args["subdir"].as_str() {
+            Some(s) if !s.trim().is_empty() => resolve_safe_path(&ctx.workspace_dir, s.trim())?,
+            _ => ctx.workspace_dir.clone(),
+        };
+
+        let (label, program, cmd_args): (&str, &str, Vec<&str>) = if dir.join("Cargo.toml").is_file() {
+            ("Rust (cargo check)", "cargo", vec!["check", "--message-format=short"])
+        } else if dir.join("tsconfig.json").is_file() {
+            ("TypeScript (tsc --noEmit)", "npx", vec!["tsc", "--noEmit"])
+        } else if dir.join("package.json").is_file() {
+            ("Node.js (npm run build)", "npm", vec!["run", "build", "--if-present"])
+        } else if dir.join("go.mod").is_file() {
+            ("Go (go build ./...)", "go", vec!["build", "./..."])
+        } else if dir.join("pyproject.toml").is_file() || dir.join("requirements.txt").is_file() {
+            ("Python (compileall)", "python", vec!["-m", "compileall", "-q", "."])
+        } else {
+            return Ok(format!(
+                "Tidak ditemukan manifest proyek (Cargo.toml / package.json / go.mod / pyproject.toml) di `{}`.",
+                dir.display()
+            ));
+        };
+
+        let mut cmd = Command::new(program);
+        cmd.args(&cmd_args).current_dir(&dir);
+        #[cfg(target_os = "windows")]
+        {
+            cmd.creation_flags(0x0800_0000);
+        }
+
+        let res = tokio::time::timeout(std::time::Duration::from_secs(45), cmd.output()).await;
+        match res {
+            Ok(Ok(out)) => {
+                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                if out.status.success() {
+                    Ok(format!("VERIFY_PASS [{label}]: Tidak ada error kompilasi/syntax."))
+                } else {
+                    let combined = format!("{stdout}\n{stderr}");
+                    let clipped: String = combined.chars().take(4000).collect();
+                    Ok(format!(
+                        "VERIFY_FAILED [{label}] (exit {}):\n{clipped}\n\nSegera perbaiki error di atas lalu jalankan `verify_project` ulang.",
+                        out.status.code().unwrap_or(-1)
+                    ))
+                }
+            }
+            Ok(Err(e)) => Ok(format!("VERIFY_SKIPPED [{label}]: tool `{program}` tidak tersedia ({e}).")),
+            Err(_) => Ok(format!("VERIFY_TIMEOUT [{label}]: pemeriksaan melebihi 45 detik.")),
+        }
+    }
+}
+
+/// 16. 1-Click Undo Edit Tool — rolls back the last file edit(s) made by `write_file` or `edit_file`.
+struct UndoEditTool;
+
+#[async_trait]
+impl Tool for UndoEditTool {
+    fn schema(&self) -> ToolSchema {
+        ToolSchema {
+            name: "undo_edit".into(),
+            description: "Roll back the last 1 or more file edits/creations made by write_file or edit_file, or list recent undoable edits.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["undo", "list"], "description": "Default: 'undo'" },
+                    "count": { "type": "integer", "description": "Number of recent edits to roll back (default: 1)" },
+                    "id": { "type": "string", "description": "Optional specific snapshot ID to restore" }
+                }
+            }),
+        }
+    }
+
+    async fn execute(&self, _ctx: &ToolContext, args: Value) -> Result<String> {
+        let action = args["action"].as_str().unwrap_or("undo");
+        if action == "list" {
+            let items = undo::list_recent_edits(15);
+            return Ok(serde_json::to_string_pretty(&items)?);
+        }
+        let count = args["count"].as_u64().unwrap_or(1) as usize;
+        let id = args["id"].as_str();
+        undo::undo_edits(count, id)
     }
 }
 

@@ -250,6 +250,7 @@ function bindActions() {
   });
 
   document.querySelectorAll(".mcp-preset-card").forEach((card) => {
+    if (card.id === "btn-envkit-install") return;
     card.addEventListener("click", () => {
       $("mcp-name").value = card.dataset.name || "";
       $("mcp-cmd").value = card.dataset.cmd || "";
@@ -257,6 +258,28 @@ function bindActions() {
       $("mcp-feedback").textContent = "Preset MCP terisi! Klik 'Simpan MCP Plugin'.";
     });
   });
+
+  // 1-Click EnvKit Local Dev Stack installer / status card (inside Plugins & Skills)
+  const envkitBtn = $("btn-envkit-install");
+  const envkitSub = $("envkit-card-sub");
+  if (envkitBtn) {
+    fetch("/api/envkit/status").then((r) => r.json()).then((d) => {
+      if (d.installed && envkitSub) {
+        envkitSub.textContent = "✅ EnvKit terpasang & otomatis terhubung";
+      }
+    }).catch(() => {});
+    envkitBtn.addEventListener("click", async () => {
+      if (envkitSub) envkitSub.textContent = "Memeriksa / mengunduh EnvKit terbaru...";
+      try {
+        const res = await fetch("/api/envkit/install", { method: "POST" });
+        const data = await res.json();
+        if (envkitSub) envkitSub.textContent = data.already_installed ? "✅ Sudah terpasang & terhubung" : "📥 Installer EnvKit dibuka!";
+        if ($("mcp-feedback")) $("mcp-feedback").textContent = data.message || "Selesai.";
+      } catch (err) {
+        if (envkitSub) envkitSub.textContent = "Gagal: " + err.message;
+      }
+    });
+  }
 
   // File / Image attach + Drag-and-Drop
   // Clean "+" and "⋯" popovers + close on click outside
